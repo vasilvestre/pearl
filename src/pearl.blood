@@ -205,16 +205,18 @@ priv fn run(args: Vec<str>, home: str, only_check: bool) -> u8
     }
 
     // Everything that can be wrong is found here, before the first paid request.
+    // Left in place only when pearl is killed; `view` then stops believing it after a while.
+    defer prepared(root)
     let trials: Vec<Trial> = []
     let skipped = 0u64
     for j in 0..jobs.len() {
         let probed = false
         let ids: Vec<str> = []
-        for full in jobs[j].tasks {
-            let task = find_task(home, full)?
+        for n in 0..jobs[j].tasks.len() {
+            let task = find_task(home, jobs[j].tasks[n])?
             let scratch = "$root/.setup/${jobs[j].arm}"
             std.sys.Fs.make_dir_all(scratch)?
-            let image = prepare(jobs[j], task, scratch)?
+            let image = prepare(jobs[j], task, scratch, root, "${n + 1} of ${jobs[j].tasks.len()}")?
             if !only_check {
                 let id = q(image_id(image)?)
                 same_arm(record, jobs[j].arm, obj(["tasks", obj([task.name.clone(), id.clone()])]))?
@@ -250,6 +252,8 @@ priv fn run(args: Vec<str>, home: str, only_check: bool) -> u8
     trials.sort_by { (a: Trial, b: Trial) -> std.Ordering => order_key(a).cmp(order_key(b)) }
     say("${trials.len()} trials to run, $skipped already done, $slots at a time, in $root")
 
+    // As late as possible: a page that finds neither this file nor a trial stops refreshing.
+    prepared(root)
     let done: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
     let broken: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
     let total = trials.len()

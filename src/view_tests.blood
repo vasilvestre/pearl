@@ -74,6 +74,34 @@ test "the home page says how each run stands" {
     }
 }
 
+layer Later: std.sys.Clock {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: SILENT_NS } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(_d: std.time.Duration) { () }
+}
+
+test "a run that prepares its images says so, until the file is too old to believe" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/jobs/new")?
+        provide { Viewer("/jobs") } {
+            assert !body(http.call(.Get, "/")).contains("href=\"/new\"")
+            std.sys.write_text(preparing_file("/jobs/new"), "3 of 4: <b>")?
+            for path in ["/", "/new"] {
+                let page = body(http.call(.Get, path))
+                assert page.contains("preparing images, 3 of 4: &lt;b&gt;") && page.contains("data-live")
+                assert !page.contains("interrupted</span>")
+            }
+        }
+        provide { Later } {
+            provide { Viewer("/jobs") } {
+                assert body(http.call(.Get, "/")).contains("interrupted</span>")
+                assert !body(http.call(.Get, "/new")).contains("preparing images")
+            }
+        }
+    }
+}
+
 priv fn a_row(arm: str, task: str, outcome: str, seconds: u64) -> Row {
     Row { arm: arm.clone(), sample: "1", task: task.clone(), job: "", trial: "", outcome: outcome.clone(), why: "", seconds, tokens: 10, last: 0 }
 }
