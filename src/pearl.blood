@@ -1,7 +1,7 @@
 /// pearl: runs Harbor tasks with OpenCode.
 namespace pearl
 
-priv const VERSION: str = "0.2.1"
+priv const VERSION: str = "0.3.0"
 
 priv const USAGE: str = """
 pearl run FILE.json... [--name NAME] [--samples N] [--slots N] [--tasks a,b] [--arms a,b] [--model M] [--out DIR]
