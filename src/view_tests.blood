@@ -1,0 +1,75 @@
+namespace pearl
+
+priv fn body(r: http.Response) -> str { match r.body { .Text(t) => t.clone(), _ => "" } }
+
+test "the configuration keeps its shape and loses its secrets" {
+    let shown = pretty(json(r#"{
+        "model": "a/b", "limit": {"maxTokens": 9},
+        "providers": {"p": {"settings": {"baseURL": "http://host/v1", "apiKey": "hunter2"}}},
+        "ref": {"apiKey": "{env:MY_KEY}"},
+        "mixed": {"apiKey": "{env:A}hunter2{env:B}"},
+        "mcp": {"x": {"headers": {"X-Plain": "hunter2"}, "environment": {"PLAIN": "hunter2"}, "command": ["run", "--api-key", "hunter2", "--token=hunter2", "last"]}},
+        "url": "https://me:hunter2@host/", "note": "Bearer hunter2", "deep": {"env": {"A": {"B": ["hunter2"]}}}
+    }"#), "", 0, true)
+    assert !shown.contains("hunter2")
+    for kept in ["a/b", "\"maxTokens\": 9", "http://host/v1", "{env:MY_KEY}", "X-Plain", "PLAIN", "--api-key", "last"] { assert shown.contains(kept) }
+}
+
+test "a page name cannot leave the folder" {
+    for bad in ["", ".", "..", ".retries", "a/b", "a\\b"] { assert !safe(bad) }
+    assert safe("muse-0.3.9-s1")
+}
+
+test "the event stream becomes steps" {
+    let log = r#"warning
+{"type":"text","timestamp":1000,"part":{"text":"hello"}}
+{"type":"reasoning","timestamp":1500,"part":{"text":""}}
+{"type":"tool_use","timestamp":3000,"part":{"tool":"shell","state":{"status":"completed","input":{"command":"ls"},"output":"a.txt"}}}
+{"type":"text","timesta"#
+    let s = session_from_events(log, "do it")
+    assert s.steps.len() == 3
+    assert s.steps[0].output == "do it"
+    assert s.steps[2].title == "shell  ls" && s.steps[2].output == "a.txt"
+    assert s.ended - s.started == 2000
+}
+
+test "pages show a trial in progress, escape what the agent printed and refuse other hosts" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        let dir = "/jobs/first/bare-s1/task__1"
+        std.sys.Fs.make_dir_all("$dir/agent")?
+        std.sys.write_text("$dir/config.json", r#"{"agent":{"model_name":"p/m"},"runner":"pearl"}"#)?
+        std.sys.write_text("$dir/agent/opencode-v2.txt", r#"{"type":"text","timestamp":1000,"part":{"text":"<script>alert(1)</script>"}}"#)?
+        provide { Viewer("/jobs") } {
+            assert body(http.call(.Get, "/")).contains("href=\"/first\"")
+            assert body(http.call(.Get, "/first")).contains("1 running")
+            let page = http.call(.Get, "/first/bare-s1/task__1")
+            assert page.status == 200
+            assert body(page).contains("&lt;script&gt;alert(1)") && !body(page).contains("<script>alert")
+            assert body(page).contains("data-live") && body(page).contains("p/m")
+            assert http.call(.Get, "/none").status == 404
+            assert http.call(.Get, "/first/%2e%2e/first").status == 404
+            assert http.call(.Get, "/first/..%2ffirst/bare-s1").status == 404
+            assert http.call(.Get, "/", "Host: evil.example\r\n").status == 403
+        }
+    }
+}
+
+test "the home page says how each run stands" {
+    provide { std.sys.MemFs(), std.sys.Clock.Fixed } {
+        for (path, outcome) in [("done/bare-s1/a__1", "pass"), ("done/bare-s2/a__1", "fail"), ("done/<b>-s1/a__1", "infra"), ("done/<b>-s2/a__1", "pass"), ("open/bare-s1/a__1", "pass"), ("open/bare-s1/b__1", ""), ("open/bare-s2/a__1", "pass")] {
+            std.sys.Fs.make_dir_all("/jobs/$path")?
+            if outcome != "" { std.sys.write_text("/jobs/$path/result.json", obj(["pearl", obj(["outcome", q(outcome)])]))? }
+        }
+        provide { Viewer("/jobs") } {
+            let first = body(http.call(.Get, "/"))
+            let again = body(http.call(.Get, "/"))
+            for page in [first, again] {
+                assert page.contains("1 running</span>") && page.contains("done</span>") && page.contains("data-live")
+                assert page.split("href=\"/open\"")[0].contains("href=\"/done\"") == false
+                assert page.contains("2 passed · 1 failed · 1 not scored") && page.contains("2 passed · 1 running · 1 not started")
+                assert page.contains("bare <b>1/2</b>") && page.contains("&lt;b&gt; <b>1/1</b>")
+                assert page.contains("https://github.com/vasilvestre/pearl")
+            }
+        }
+    }
+}

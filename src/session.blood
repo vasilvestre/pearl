@@ -1,0 +1,195 @@
+/// What the agent did, step by step. OpenCode's database holds every session, sub-agents
+/// included, but only root can read it while the agent works. Until then the event stream,
+/// which covers the main session, stands in for it.
+namespace pearl
+
+pub struct Step { at: i64, kind: str, title: str, input: str, output: str, status: str }
+
+pub struct Session {
+    id: str,
+    parent: str,
+    title: str,
+    agent: str,
+    model: str,
+    started: i64,
+    ended: i64,
+    cost: f64,
+    input: u64,
+    cached: u64,
+    output: u64,
+    steps: Vec<Step>,
+}
+
+priv fn cell(r: bsqlite.OutRow, i: u64) -> str {
+    match r.vals[i] {
+        .Text(b) => std.text.from_utf8_lossy(b.view_of()),
+        .Int(n) => "$n",
+        .Real(f) => "$f",
+        _ => "",
+    }
+}
+
+priv fn whole(r: bsqlite.OutRow, i: u64) -> i64 { if r.vals[i] is .Int(n) { n } else { 0 } }
+
+priv fn json(s: str) -> std.json.Value { std.json.Value.parse(s) catch { std.json.Bad { .. } => .Null } }
+
+/// The one argument that says what a tool call was about.
+priv fn gist(input: std.json.Value) -> str {
+    for key in ["command", "path", "filePath", "pattern", "description", "workflow", "name", "url", "query"] {
+        let s = text(input, key)
+        if s != "" { return s }
+    }
+    ""
+}
+
+priv fn tool_step(at: i64, name: str, state: std.json.Value) -> Step {
+    let input = field(state, ["input"])
+    let output = text(state, "output")
+    if output == "" {
+        let content = field(state, ["content"])
+        for i in 0..content.len() { if content.at_view(i) is .Some(c) { output.push(text(c, "text")) } }
+    }
+    let error = field(state, ["error"])
+    if !error.is_null() { output = error.as_str() ?? text(error, "message") }
+    Step { at, kind: "tool", title: "$name  ${gist(input)}", input: pretty(input, "", 0, false), output, status: text(state, "status") }
+}
+
+priv fn plain(at: i64, kind: str, body: str) -> Step {
+    Step { at, kind: kind.clone(), title: "", input: "", output: body.clone(), status: "" }
+}
+
+pub fn sessions_from_db(path: str) -> Vec<Session> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db: bsqlite.Database = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    let out: Vec<Session> = []
+    let heads: bsqlite.RowSet = db.query("SELECT id, parent_id, metadata, title, agent, model, cost, tokens_input, tokens_cache_read, tokens_output, tokens_reasoning, time_created, time_updated, tokens_cache_write FROM session_v2 ORDER BY time_created")?
+    for r in heads.rows {
+        let parent = cell(r, 1)
+        // AWF starts its workers as sessions of their own and names the parent in the metadata.
+        if parent == "" { parent = text(json(cell(r, 2)), "parentSessionID") }
+        let cached = whole(r, 8).to_u64()
+        let cost: f64 = match r.vals[6] { .Real(f) => f, .Int(n) => n.to_f64(), _ => 0.0 }
+        out.push(Session {
+            id: cell(r, 0), parent, title: cell(r, 3), agent: cell(r, 4), model: text(json(cell(r, 5)), "id"),
+            started: whole(r, 11), ended: whole(r, 12), cost, cached,
+            input: whole(r, 7).to_u64() + cached + whole(r, 13).to_u64(),
+            output: whole(r, 9).to_u64() + whole(r, 10).to_u64(), steps: [],
+        })
+    }
+    let messages: bsqlite.RowSet = db.query("SELECT session_id, type, time_created, data FROM session_message ORDER BY seq")?
+    for r in messages.rows {
+        for i in 0..out.len() {
+            if out[i].id != cell(r, 0) { continue }
+            let data = json(cell(r, 3))
+            let kind = cell(r, 1)
+            if kind == "user" { out[i].steps.push(plain(whole(r, 2), "prompt", text(data, "text"))) }
+            if kind == "assistant" && out[i].agent == "" { out[i].agent = text(data, "agent") }
+            let error = field(data, ["error"])
+            if !error.is_null() { out[i].steps.push(plain(whole(r, 2), "error", "${text(error, "type")}: ${text(error, "message")}")) }
+        }
+    }
+    let parts: bsqlite.RowSet = db.query("SELECT session_id, type, time_created, data FROM session_part ORDER BY time_created, ordinal")?
+    for r in parts.rows {
+        for i in 0..out.len() {
+            if out[i].id != cell(r, 0) { continue }
+            let data = json(cell(r, 3))
+            let kind = cell(r, 1)
+            if kind == "tool" { out[i].steps.push(tool_step(whole(r, 2), text(data, "name"), field(data, ["state"]))) }
+            // Some providers only send their reasoning encrypted: the text is then empty.
+            else if text(data, "text").trim() != "" { out[i].steps.push(plain(whole(r, 2), kind, text(data, "text"))) }
+        }
+    }
+    for i in 0..out.len() { out[i].steps.sort_by { (a: Step, b: Step) -> std.Ordering => a.at.cmp(b.at) } }
+    out
+}
+
+/// The main session as the event stream tells it.
+pub fn session_from_events(log: str, prompt: str) -> Session {
+    let e = read_events(log)
+    let s = Session {
+        id: "", parent: "", title: "", agent: "", model: "", started: 0, ended: 0, cost: 0.0,
+        input: e.input, cached: e.cached, output: e.output, steps: [],
+    }
+    for l in log.lines() {
+        if !l.starts_with("{") { continue }
+        let v = json(l)
+        let at = field(v, ["timestamp"]).as_i64() ?? 0
+        if at == 0 { continue }
+        if s.started == 0 {
+            s.started = at
+            if prompt != "" { s.steps.push(plain(at, "prompt", prompt)) }
+        }
+        s.ended = at
+        let kind = text(v, "type")
+        let part = field(v, ["part"])
+        if kind == "tool_use" { s.steps.push(tool_step(at, text(part, "tool"), field(part, ["state"]))) }
+        else if (kind == "text" || kind == "reasoning") && text(part, "text").trim() != "" { s.steps.push(plain(at, kind, text(part, "text"))) }
+        else if kind == "error" || kind == "retry" {
+            let error = field(v, ["error"])
+            s.steps.push(plain(at, kind, "${text(error, "type")}: ${text(error, "message")}"))
+        }
+    }
+    s
+}
+
+// Configuration
+
+priv fn names_secret(key: str) -> bool {
+    let k = std.text.lower(key)
+    for word in ["key", "token", "secret", "passw", "auth", "credential", "cookie"] { if k.contains(word) { return true } }
+    false
+}
+
+/// `{env:NAME}`, `{file:PATH}` and `${NAME}` say where a secret is, not what it is.
+priv fn is_reference(s: str) -> bool {
+    (s.starts_with("{env:") || s.starts_with("{file:") || s.starts_with("$${")) && s.ends_with("}") && s.split("}").len() == 2
+}
+
+priv fn holds_secret(s: str) -> bool {
+    let l = std.text.lower(s)
+    for sign in ["bearer ", "basic ", "sk-", "ghp_", "gho_", "github_pat_", "glpat-", "xoxb-", "npm_", "akia", "key=", "token=", "secret=", "password=", "private key"] {
+        if l.contains(sign) { return true }
+    }
+    l.contains("://") && l.contains("@")
+}
+
+/// Indented JSON. With `mask`, whatever may be a secret is replaced; hiding too much is fine.
+pub fn pretty(v: std.json.Value, key: str, depth: u64, mask: bool) -> str {
+    let pad = ""
+    for _ in 0..depth { pad.push("  ") }
+    if v is .Object { keys, values } {
+        if keys.len() == 0 { return "{}" }
+        let out = "{\n"
+        for i in 0..keys.len() {
+            // Every value under these is passed to a server or a program.
+            let under = key == "headers" || key == "env" || key == "environment" || key == "hidden"
+            let name = if under { "hidden" } else { keys[i].clone() }
+            out.push("$pad  ${q(keys[i])}: ${pretty(values[i], name, depth + 1, mask)}${if i + 1 < keys.len() { "," } else { "" }}\n")
+        }
+        out.push("$pad}")
+        return out
+    }
+    if v.is_array() {
+        if v.len() == 0 { return "[]" }
+        let out = "[\n"
+        let flag = false
+        for i in 0..v.len() {
+            if v.at_view(i) is .Some(x) {
+                let s = x.as_str() ?? ""
+                let shown = pretty(x, if flag { "hidden" } else { key }, depth + 1, mask)
+                // In a command line, the word after --api-key is the key.
+                flag = s.starts_with("-") && names_secret(s) && !s.contains("=")
+                out.push("$pad  $shown${if i + 1 < v.len() { "," } else { "" }}\n")
+            }
+        }
+        out.push("$pad]")
+        return out
+    }
+    if mask {
+        if v.as_str() is .Some(s) {
+            let named = key == "hidden" || key == "env" || key == "environment" || key == "headers" || names_secret(key)
+            if (named || holds_secret(s)) && !is_reference(s) { return q("(hidden)") }
+        }
+    }
+    v.encode()
+}

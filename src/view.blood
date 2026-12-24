@@ -1,0 +1,413 @@
+/// `pearl view`: the runs of a folder as pages, for this machine only.
+namespace pearl
+
+/// One trial of a run, Harbor's or pearl's.
+pub struct Row { arm: str, sample: str, task: str, job: str, trial: str, outcome: str, why: str, seconds: u64, tokens: u64, last: i64 }
+
+/// A trial nothing wrote to for this long was interrupted. The longest command an agent may run
+/// without a word is shorter.
+priv const SILENT_NS: i64 = 3_600_000_000_000
+
+priv fn modified(path: str) -> i64 needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(path)?.modified.ns } catch { std.sys.IoError { .. } => 0 }
+}
+
+/// When a trial last wrote something.
+priv fn last_write(dir: str) -> i64 needs { std.sys.Fs } {
+    let last: i64 = 0
+    for f in ["", "/trial.log", "/agent", "/agent/opencode-v2.txt", "/verifier/test-stdout.txt"] { last = std.num.max(last, modified("$dir$f")) }
+    last
+}
+
+priv fn is_live(dir: str) -> bool needs { std.sys.Fs, std.sys.Clock } { std.sys.Clock.wall().ns - last_write(dir) < SILENT_NS }
+
+/// Every trial of a run, in the order of its folders.
+pub fn rows(run: str) -> Vec<Row> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let out: Vec<Row> = []
+    for j in std.sys.Fs.list(run)? {
+        let cut = j.name.split("-s")
+        if cut.len() < 2 || j.name.starts_with(".") { continue }
+        let sample = cut[cut.len() - 1].clone()
+        let arm = j.name[0..j.name.len() - sample.len() - 2].clone()
+        for t in std.sys.Fs.list("$run/${j.name}")? {
+            if t.name.starts_with(".") || !(t.kind is .Dir) { continue }
+            let dir = "$run/${j.name}/${t.name}"
+            let r = json(read("$dir/result.json"))
+            let outcome = field(r, ["pearl", "outcome"]).as_str() ?? ""
+            let why = field(r, ["pearl", "why"]).as_str() ?? ""
+            if outcome == "" {
+                if field(r, ["finished_at"]).is_null() { outcome = if is_live(dir) { "running" } else { "interrupted" } }
+                else {
+                    let v = judge_harbor(dir, r)
+                    outcome = v.outcome.name()
+                    why = v.why.clone()
+                }
+            }
+            out.push(Row {
+                arm: arm.clone(), sample: sample.clone(), task: t.name.split("__")[0].clone(), job: j.name.clone(), trial: t.name.clone(),
+                outcome, why, seconds: agent_seconds(r), last: last_write(dir),
+                tokens: (field(r, ["agent_result", "n_input_tokens"]).as_u64() ?? 0) + (field(r, ["agent_result", "n_output_tokens"]).as_u64() ?? 0),
+            })
+        }
+    }
+    out
+}
+
+/// For HTML text and for attributes in double quotes.
+pub fn esc(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+}
+
+/// One step of a link. Anything unusual is percent-encoded.
+priv fn seg(s: str) -> str {
+    let out = ""
+    let hex = "0123456789ABCDEF"
+    for i in 0..s.len() {
+        let b = s.byte(i).to_u64()
+        let plain = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 46 || b == 95
+        if plain { out.push(s[i..i + 1]) } else { out.push("%${hex[b / 16..b / 16 + 1]}${hex[b % 16..b % 16 + 1]}") }
+    }
+    out
+}
+
+/// A folder name from a link: one step down, never up, never hidden.
+pub fn safe(name: str) -> bool {
+    name != "" && !name.starts_with(".") && !name.contains("/") && !name.contains("\\") && !name.contains("\0")
+}
+
+priv const STYLE: str = """
+:root{color-scheme:dark;--red:#ff4a3a;--blood:#dc1f3a;--dim:#a0a0a0;--line:#2a2222;--card:#110e0e}
+*{box-sizing:border-box}body{margin:0;background:#070505;color:#f2f2f2;font:15px/1.5 ui-monospace,"JetBrains Mono",Menlo,Consolas,monospace}
+main{max-width:1200px;margin:0 auto;padding:28px 20px 80px}a{color:inherit}a:hover{color:var(--red)}
+h1{font:700 34px/1.15 "Libre Caslon Condensed","Times New Roman",serif;color:var(--red);margin:4px 0 14px;overflow-wrap:anywhere}
+h2{font-size:15px;text-transform:uppercase;letter-spacing:.06em;margin:38px 0 12px}nav,.dim{color:var(--dim)}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:8px 14px 8px 0;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--dim);font-weight:400}
+.pill{display:inline-block;padding:1px 8px;margin:0 4px 4px 0;border:1px solid #554;text-decoration:none;white-space:nowrap}
+.pass{background:#f2f2f2;color:#0b0606;border-color:#f2f2f2}.fail,.timeout,.agent-error{background:var(--blood);color:#fff;border-color:var(--blood)}
+.running{border-color:var(--red);color:var(--red)}.provider,.infra,.interrupted,.todo{border-style:dashed;color:var(--dim)}a.pill:hover{outline:2px solid var(--red);color:inherit}a.pass:hover{color:#0b0606}
+dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:14px 22px;margin:18px 0}dt{color:var(--dim);font-size:13px}dd{margin:0;overflow-wrap:anywhere}
+pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:13.5px}
+details{border-top:1px solid var(--line)}summary{cursor:pointer;padding:7px 0;overflow-wrap:anywhere}summary:hover{color:var(--red)}summary .t{color:var(--dim);display:inline-block;min-width:64px}
+.body{background:var(--card);padding:12px;margin:0 0 10px;max-height:560px;overflow:auto}.step{border-top:1px solid var(--line);padding:9px 0}.session{border:1px solid var(--line);padding:0 16px 8px;margin:0 0 14px}
+.session.child{margin-left:28px;border-left:3px solid var(--blood)}.session>summary{font-weight:700}.bad{color:#ff8a7d}
+:focus-visible{outline:2px solid var(--red);outline-offset:2px}
+header{max-width:1200px;margin:0 auto;padding:18px 20px 0;display:flex;align-items:center;justify-content:space-between;gap:16px}
+.brand{display:flex;align-items:center;gap:12px;color:var(--red);text-decoration:none;font:700 38px/1 "Libre Caslon Condensed","Times New Roman",serif;text-shadow:0 0 22px #ff3a2a66}.brand svg{width:40px;height:40px;filter:drop-shadow(0 0 10px #ff3a2a55)}
+.run{display:block;text-decoration:none;border:1px solid var(--line);background:var(--card);padding:16px 18px;margin:0 0 14px}.run:hover{border-color:var(--red);color:inherit}.run.live{border-left:3px solid var(--red)}
+.top{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px}.top b{font-size:18px;overflow-wrap:anywhere}.top .pill{margin:0}.top .when{margin-left:auto}.run p{margin:6px 0 0;overflow-wrap:anywhere}.run .arms span{margin-right:22px;display:inline-block}
+.bar{display:flex;gap:2px;height:14px;margin:12px 0 8px}.bar i{min-width:3px;border:1px solid}.bar .pass{background:#f2f2f2}.bar .bad{background:var(--blood);border-color:var(--blood)}.bar .running{background:repeating-linear-gradient(90deg,var(--red) 0 3px,transparent 3px 7px)}.bar .infra{background:repeating-linear-gradient(135deg,#777 0 2px,transparent 2px 6px);border:1px solid #777}.bar .todo{border:1px dashed #554}
+.done{border-color:#f2f2f2}@media(max-width:600px){header{padding:14px 14px 0}.top .when{margin-left:0;width:100%}.session.child{margin-left:0}main{padding:18px 14px 60px}}
+"""
+
+/// Reloads what changed in place, so open steps and the scroll position stay.
+priv const LIVE: str = r#"
+const again = async () => {
+  if (!document.querySelector('main[data-live]')) return
+  try {
+    const text = await (await fetch(location.href)).text()
+    const next = new DOMParser().parseFromString(text, 'text/html').querySelector('main')
+    const now = document.querySelector('main')
+    if (next) {
+      const ids = [...now.querySelectorAll('details[id]')]
+      const state = new Map(ids.map(d => [d.id, d.open]))
+      for (const d of next.querySelectorAll('details[id]')) if (state.has(d.id)) d.open = state.get(d.id)
+      if (next.outerHTML !== now.outerHTML) now.replaceWith(next)
+    }
+  } catch {}
+  setTimeout(again, 4000)
+}
+setTimeout(again, 4000)
+"#
+
+priv const HEADER: str = r##"<header><a class="brand" href="/" aria-label="pearl, all runs"><svg viewBox="0 0 40 40" aria-hidden="true"><defs><linearGradient id="g" x1=".1" y1="0" x2=".9" y2="1"><stop offset="0" stop-color="#fff"/><stop offset=".5" stop-color="#ffe3df"/><stop offset=".8" stop-color="#ff9d95"/><stop offset="1" stop-color="#dc1f3a"/></linearGradient></defs><circle cx="20" cy="20" r="19" fill="url(#g)"/><circle cx="13.5" cy="12.8" r="4.2" fill="#fff" opacity=".7"/></svg>PEARL</a><a href="https://github.com/vasilvestre/pearl" target="_blank" rel="noopener">GitHub</a></header>"##
+
+priv fn page(title: str, live: bool, body: str) -> str {
+    "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>${esc(title)} · pearl</title><style>$STYLE</style><script src=\"/live.js\" defer></script></head><body>$HEADER<main${if live { " data-live" } else { "" }}>$body</main></body></html>"
+}
+
+priv fn pill(outcome: str, label: str) -> str { "<span class=\"pill ${esc(outcome)}\">${esc(label)}</span>" }
+
+priv fn thousands(n: u64) -> str { if n < 1000 { "$n" } else { "${n / 1000}k" } }
+
+priv fn clock(ms: i64) -> str {
+    let s = std.num.max(ms / 1000, 0)
+    "${s / 60}:${if s % 60 < 10 { "0" } else { "" }}${s % 60}"
+}
+
+/// A cost is a few tenths of a cent: four decimals.
+priv fn dollars(c: f64) -> str {
+    let n = (c * 10000.0 + 0.5).to_u64()
+    let rest = "${n % 10000}"
+    while rest.len() < 4 { rest = "0$rest" }
+    "$$${n / 10000}.$rest"
+}
+
+/// One run on the home page. Reading a finished run means reading all its logs, so its card is
+/// kept until a folder of the run changes.
+// ponytail: old cards of a run stay in memory; one small string per change of the run.
+struct Card { run: str, stamp: i64, live: bool, last: i64, top: str, rest: str }
+
+priv fn ago(ns: i64) -> str {
+    let m = std.num.max(ns, 0) / 60_000_000_000
+    if m < 1 { "just now" } else if m < 60 { "$m min ago" } else if m < 2880 { "${m / 60} h ago" } else { "${m / 1440} days ago" }
+}
+
+priv fn card(root: str, run: str, stamp: i64) -> Card needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let all = rows("$root/$run")?
+    let arms: Vec<str> = []
+    let tasks: Vec<str> = []
+    let samples: Vec<str> = []
+    let last = if all.len() == 0 { stamp } else { 0 }
+    let running = 0u64
+    let interrupted = 0u64
+    let dropped = 0u64
+    let pass = 0u64
+    let bad = 0u64
+    for r in all {
+        if !arms.contains(r.arm) { arms.push(r.arm.clone()) }
+        if !tasks.contains(r.task) { tasks.push(r.task.clone()) }
+        if !samples.contains(r.sample) { samples.push(r.sample.clone()) }
+        last = std.num.max(last, r.last)
+        if r.outcome == "running" { running += 1 }
+        else if r.outcome == "interrupted" { interrupted += 1 }
+        else if r.outcome == "provider" || r.outcome == "infra" { dropped += 1 }
+        else if r.outcome == "pass" { pass += 1 }
+        else { bad += 1 }
+    }
+    let planned = arms.len() * tasks.len() * samples.len()
+    let todo = if planned > all.len() { planned - all.len() } else { 0 }
+    let state = if running > 0 { "running" } else if all.len() == 0 || interrupted + todo > 0 { "interrupted" } else { "done" }
+    let top = "<b>${esc(run)}</b> ${pill(state, if running > 0 { "$running running" } else { state })}"
+    if all.len() == 0 { return Card { run: run.clone(), stamp, live: false, last, top, rest: "<p class=\"dim\">Stopped before its first trial.</p>" } }
+    let bar = ""
+    let legend: Vec<str> = []
+    for (n, class, name) in [(pass, "pass", "passed"), (bad, "bad", "failed"), (dropped, "infra", "not scored"), (interrupted, "infra", "interrupted"), (running, "running", "running"), (todo, "todo", "not started")] {
+        if n == 0 { continue }
+        bar.push("<i class=\"$class\" style=\"flex:$n\"></i>")
+        legend.push("$n $name")
+    }
+    let score = ""
+    for a in arms {
+        let t = tally(all, a)
+        score.push("<span>${esc(a)} <b>${t.pass}/${t.scored}</b></span>")
+    }
+    let model = field(json(read("$root/$run/${all[0].job}/${all[0].trial}/config.json")), ["agent", "model_name"]).as_str() ?? "unknown model"
+    let rest = "<p class=\"dim\">${esc(model)} · ${count(tasks.len(), "task")} × ${count(arms.len(), "arm")} × ${count(samples.len(), "sample")}</p><div class=\"bar\" aria-hidden=\"true\">$bar</div><p>${std.text.join(legend, " · ")}</p><p class=\"arms\"><span class=\"dim\">Passed / scored</span>$score</p>"
+    Card { run: run.clone(), stamp, live: running > 0, last, top, rest }
+}
+
+priv fn count(n: u64, what: str) -> str { "$n $what${if n == 1 { "" } else { "s" }}" }
+
+priv fn index(root: str, kept: std.sync.Shared<std.sync.Mutex<Vec<Card>>>) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let cards: Vec<Card> = []
+    for r in std.sys.Fs.list(root)? {
+        if !safe(r.name) || !(r.kind is .Dir) { continue }
+        let stamp = modified("$root/${r.name}")
+        let jobs = 0u64
+        for j in std.sys.Fs.list("$root/${r.name}")? {
+            if j.name.starts_with(".") || !j.name.contains("-s") || !(j.kind is .Dir) { continue }
+            jobs += 1
+            stamp = std.num.max(stamp, modified("$root/${r.name}/${j.name}"))
+        }
+        if jobs == 0 { continue }
+        let old = std.sync.Shared.with_mutex(kept, { cs => cs.find({ c => c.run == r.name && c.stamp == stamp }) })
+        if old is .Some(c) { cards.push(c.clone()); continue }
+        let made = card(root, r.name, stamp)?
+        if !made.live {
+            let copy = made.clone()
+            std.sync.Shared.with_mutex(kept, { mut cs => cs.push(copy.clone()) })
+        }
+        cards.push(made)
+    }
+    cards.sort_by { (a: Card, b: Card) -> std.Ordering => if a.live != b.live { b.live.cmp(a.live) } else { b.last.cmp(a.last) } }
+    let live = cards.len() > 0 && cards[0].live
+    let body = "<h1>Runs</h1>"
+    if cards.len() == 0 { body.push("<p>No run in ${esc(root)} yet. Start one:</p><div class=\"body\"><pre>pearl run job.json --name first</pre></div>") }
+    let now = std.sys.Clock.wall().ns
+    for c in cards {
+        body.push("<a class=\"run${if c.live { " live" } else { "" }}\" href=\"/${seg(c.run)}\"><div class=\"top\">${c.top}<span class=\"dim when\">active ${ago(now - c.last)}</span></div>${c.rest}</a>")
+    }
+    page("Runs", live, body)
+}
+
+priv fn run_page(root: str, run: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let all = rows("$root/$run")?
+    let arms: Vec<str> = []
+    let tasks: Vec<str> = []
+    let samples: Vec<str> = []
+    let live = false
+    for r in all {
+        if !arms.contains(r.arm) { arms.push(r.arm.clone()) }
+        if !tasks.contains(r.task) { tasks.push(r.task.clone()) }
+        if !samples.contains(r.sample) { samples.push(r.sample.clone()) }
+        if r.outcome == "running" { live = true }
+    }
+    tasks.sort()
+    samples.sort()
+    let body = "<nav><a href=\"/\">Runs</a></nav><h1>${esc(run)}</h1><p class=\"dim\">${tasks.len()} tasks, ${arms.len()} arms, ${samples.len()} samples</p><div class=\"scroll\"><table><tr><th>Task</th>"
+    for a in arms { body.push("<th>${esc(a)}</th>") }
+    body.push("</tr>")
+    for t in tasks {
+        body.push("<tr><td>${esc(t)}</td>")
+        for a in arms {
+            body.push("<td>")
+            for s in samples {
+                let seen = false
+                for r in all {
+                    if r.arm != a || r.task != t || r.sample != s { continue }
+                    seen = true
+                    body.push("<a class=\"pill ${esc(r.outcome)}\" title=\"${esc(r.why)}\" href=\"/${seg(run)}/${seg(r.job)}/${seg(r.trial)}\">${esc(s)} ${esc(r.outcome)}</a>")
+                }
+                if !seen { body.push(pill("todo", "$s not started")) }
+            }
+            body.push("</td>")
+        }
+        body.push("</tr>")
+    }
+    body.push("</table></div><h2>By arm</h2><div class=\"scroll\"><table><tr><th>Arm</th><th>Pass</th><th>Not scored</th><th>Unfinished</th><th>Median agent time</th><th>Median tokens</th></tr>")
+    for a in arms {
+        let t = tally(all, a)
+        body.push("<tr><td>${esc(a)}</td><td>${t.pass}/${t.scored}</td><td>${t.dropped}</td><td>${t.open}</td><td>${clock(median(t.secs).to_i64() * 1000)}</td><td>${thousands(median(t.tokens))}</td></tr>")
+    }
+    body.push("</table></div><p class=\"dim\">Provider and infra trials are not scored: they say nothing about the agent.</p>")
+    page(run, live, body)
+}
+
+priv const SHOWN: u64 = 20000
+
+priv fn block(s: str) -> str {
+    let cut = if s.len() > SHOWN { "${s[0..s.floor_char_boundary(SHOWN / 2)]}\n\n… ${s.len() - SHOWN} bytes left out …\n\n${tail(s, SHOWN / 2)}" } else { s.clone() }
+    "<div class=\"body\"><pre>${esc(cut)}</pre></div>"
+}
+
+priv fn step_html(s: Step, id: str, start: i64) -> str {
+    let at = "<span class=\"t\">${clock(s.at - start)}</span>"
+    if s.kind == "tool" {
+        let title = s.title.lines()[0].clone()
+        if title.len() > 160 { title = "${title[0..title.floor_char_boundary(160)]}…" }
+        let state = if s.status == "completed" { "" } else { " <span class=\"bad\">${esc(s.status)}</span>" }
+        return "<details id=\"$id\"><summary>$at ${esc(title)}$state</summary>${block(s.input)}${if s.output == "" { "" } else { block(s.output) }}</details>"
+    }
+    if s.kind == "prompt" || s.kind == "reasoning" { return "<details id=\"$id\"><summary>$at <span class=\"dim\">${s.kind}</span></summary>${block(s.output)}</details>" }
+    "<div class=\"step${if s.kind == "text" { "" } else { " bad" }}\">$at${if s.kind == "text" { "" } else { " ${esc(s.kind)}" }}<pre>${esc(s.output)}</pre></div>"
+}
+
+priv fn fact(name: str, value: str) -> str { if value == "" { "" } else { "<dt>$name</dt><dd>${esc(value)}</dd>" } }
+
+priv fn trial_page(root: str, run: str, job: str, trial: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let dir = "$root/$run/$job/$trial"
+    let _ = std.sys.Fs.list(dir)?
+    let r = json(read("$dir/result.json"))
+    let made = json(read("$dir/config.json"))
+    let outcome = field(r, ["pearl", "outcome"]).as_str() ?? ""
+    let why = field(r, ["pearl", "why"]).as_str() ?? ""
+    if outcome == "" {
+        if field(r, ["finished_at"]).is_null() { outcome = if is_live(dir) { "running" } else { "interrupted" } }
+        else {
+            let v = judge_harbor(dir, r)
+            outcome = v.outcome.name()
+            why = v.why.clone()
+        }
+    }
+    let data = "$dir/agent/opencode-v2"
+    let whole_ = true
+    let sessions = try { sessions_from_db("$data/xdg-data/opencode/opencode.db")? } catch { _ => Vec.new<Session>() }
+    if sessions.len() == 0 {
+        whole_ = false
+        let s = session_from_events(read("$dir/agent/opencode-v2.txt"), read("$dir/agent/instruction.md"))
+        if s.started > 0 { sessions.push(s) }
+    }
+    let agents: Vec<str> = []
+    let input = 0u64
+    let cached = 0u64
+    let output = 0u64
+    let cost: f64 = 0.0
+    let children = 0u64
+    for s in sessions {
+        if s.agent != "" && !agents.contains(s.agent) { agents.push(s.agent.clone()) }
+        if s.parent != "" { children += 1 }
+        input += s.input
+        cached += s.cached
+        output += s.output
+        cost += s.cost
+    }
+    let body = "<nav><a href=\"/\">Runs</a> / <a href=\"/${seg(run)}\">${esc(run)}</a> / ${esc(job)}</nav><h1>${esc(trial.split("__")[0])}</h1><p>${pill(outcome, outcome)} ${esc(why)}</p><dl>"
+    body.push("<div>${fact("Agent", std.text.join(agents, ", "))}</div>")
+    body.push("<div>${fact("Model", field(made, ["agent", "model_name"]).as_str() ?? "")}</div>")
+    body.push("<div>${fact("OpenCode", field(made, ["agent", "kwargs", "version"]).as_str() ?? "")}</div>")
+    body.push("<div>${fact("Run by", if text(made, "runner") == "" { "harbor" } else { text(made, "runner") })}</div>")
+    body.push("<div>${fact("Sub-agent sessions", if whole_ { "$children" } else { "known once the agent is done" })}</div>")
+    if sessions.len() > 0 {
+        let first = sessions[0].started
+        let last = first
+        for s in sessions { last = std.num.max(last, s.ended) }
+        body.push("<div>${fact("Agent time", clock(last - first))}</div>")
+        body.push("<div>${fact("Tokens", "${thousands(input)} in (${thousands(cached)} cached), ${thousands(output)} out")}</div>")
+        if whole_ { body.push("<div>${fact("Cost", if cost > 0.0 { dollars(cost) } else { "no price known" })}</div>") }
+    }
+    body.push("</dl><h2>What the agent did</h2>")
+    if sessions.len() == 0 {
+        body.push(if outcome != "running" { "<p>The agent left no log.</p>" }
+            else if text(made, "runner") == "pearl" { "<p>Nothing yet. The container starts first.</p>" }
+            else { "<p>Harbor copies the log here when the trial ends. A trial run by pearl shows live.</p>" })
+    }
+    for i in 0..sessions.len() {
+        let s = sessions[i]
+        let tools = s.steps.filter({ x => x.kind == "tool" }).len()
+        let name = if s.agent == "" { "agent" } else { s.agent }
+        body.push("<details class=\"session${if s.parent == "" { "" } else { " child" }}\" id=\"s$i\"${if i == 0 { " open" } else { "" }}><summary>${esc(name)} <span class=\"dim\">${esc(s.title)} · $tools tool calls · ${thousands(s.input)} in, ${thousands(s.output)} out${if s.cost > 0.0 { " · ${dollars(s.cost)}" } else { "" }} · ${clock(s.ended - s.started)}</span></summary>")
+        for k in 0..s.steps.len() { body.push(step_html(s.steps[k], "s$i-$k", sessions[0].started)) }
+        body.push("</details>")
+    }
+    let tests = read("$dir/verifier/test-stdout.txt")
+    if tests != "" { body.push("<h2>Tests</h2><details id=\"tests\"${if outcome == "pass" { "" } else { " open" }}><summary>Output of the task's tests</summary>${block(tests)}</details>") }
+    body.push("<h2>Configuration</h2>")
+    let config = read("$data/xdg-config/opencode/opencode.json")
+    if config != "" {
+        let v = json(config)
+        body.push("<details id=\"config\"><summary>opencode.json, secrets hidden</summary>${if v.is_null() { "<p>Not valid JSON, so not shown: secrets could not be hidden.</p>" } else { block(pretty(v, "", 0, true)) }}</details>")
+    }
+    let skills = std.sys.Fs.list("$data/xdg-config/opencode/skills") catch { std.sys.IoError { .. } => Vec.new<std.sys.DirEntry>() }
+    if skills.len() > 0 {
+        let names: Vec<str> = []
+        for s in skills { names.push(s.name.clone()) }
+        body.push("<details id=\"skills\"><summary>${skills.len()} skills</summary>${block(std.text.join(names, "\n"))}</details>")
+    }
+    body.push("<p class=\"dim\">Only the configuration is filtered. The steps and the tests show what the agent printed, secrets included if it printed any.</p>")
+    page("${trial.split("__")[0]} $job", outcome == "running", body)
+}
+
+layer Viewer(root: str): http.App needs { std.sys.Fs, std.sys.Clock } {
+    let kept: std.sync.Shared<std.sync.Mutex<Vec<Card>>> = std.sync.Shared.new_mutex<Vec<Card>>([])
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", 0)?
+        b.add(.Get, "/live.js", 1)?
+        b.add(.Get, "/{run}", 2)?
+        b.add(.Get, "/{run}/{job}/{trial}", 3)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        // A web site can point a name of its own at 127.0.0.1 and read the answers. The name it
+        // used is then in Host.
+        let host = (req.header("host") ?? "").split(":")[0].clone()
+        if host != "127.0.0.1" && host != "localhost" { return http.Response.text(403, "pearl answers on 127.0.0.1 only\n") }
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        if req.route_id == 1 { return http.Response.text(200, LIVE.clone()).with_header("Content-Type", "text/javascript; charset=utf-8") }
+        let names: Vec<str> = []
+        for i in 0..req.param_count.to_u64() {
+            let name = req.param(i) ?? ""
+            if !safe(name) { return http.Response.status(404) }
+            names.push(name)
+        }
+        let html = try {
+            if req.route_id == 2 { run_page(root, names[0])? }
+            else if req.route_id == 3 { trial_page(root, names[0], names[1], names[2])? }
+            else { index(root, kept)? }
+        } catch { std.sys.IoError { .. } => return http.Response.status(404) }
+        http.Response.text(200, html)
+            .with_header("Content-Type", "text/html; charset=utf-8")
+            .with_header("Cache-Control", "no-store")
+            .with_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+    }
+}

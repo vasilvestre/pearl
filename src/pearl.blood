@@ -5,6 +5,7 @@ priv const USAGE: str = """
 pearl run JOB.json... [--name NAME] [--samples N] [--slots N] [--tasks a,b] [--out DIR]
 pearl check JOB.json...   ask each arm's model one question, run nothing
 pearl status RUN_DIR      read the results of a run, finished or not
+pearl view [DIR] [--port N]   the runs under DIR (jobs) as pages on 127.0.0.1:8791
 """
 
 /// Provider failures in a row, over all slots, after which the run stops starting trials.
@@ -56,44 +57,33 @@ priv fn judge_harbor(dir: str, r: std.json.Value) -> Verdict needs { std.sys.Fs 
     judge(read_events(read("$dir/agent/opencode-v2.txt")), code, exception == "AgentTimeoutError", reward, read("$dir/verifier/test-stdout.txt"))
 }
 
-/// One line per arm, from the result files alone.
-priv fn status(run: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
-    let arms: Vec<str> = []
-    let jobs = std.sys.Fs.list(run)?
-    for j in jobs {
-        let cut = j.name.split("-s")
-        if cut.len() < 2 || j.name.starts_with(".") { continue }
-        let arm = j.name[0..j.name.len() - cut[cut.len() - 1].len() - 2].clone()
-        if !arms.contains(arm) { arms.push(arm) }
+pub struct Tally { pass: u64 = 0, scored: u64 = 0, dropped: u64 = 0, open: u64 = 0, secs: Vec<u64> = [], tokens: Vec<u64> = [] }
+
+pub fn tally(all: Vec<Row>, arm: str) -> Tally {
+    let t = Tally {}
+    for r in all {
+        if r.arm != arm { continue }
+        if r.outcome == "running" || r.outcome == "interrupted" { t.open += 1; continue }
+        if r.outcome == "provider" || r.outcome == "infra" { t.dropped += 1; continue }
+        t.scored += 1
+        if r.outcome == "pass" { t.pass += 1 }
+        t.secs.push(r.seconds)
+        t.tokens.push(r.tokens)
     }
+    t
+}
+
+/// One line per arm, from the result files alone.
+priv fn status(run: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let all = rows(run)?
+    let arms: Vec<str> = []
+    for r in all { if !arms.contains(r.arm) { arms.push(r.arm.clone()) } }
     for arm in arms {
-        let pass = 0u64
-        let scored = 0u64
-        let dropped = 0u64
-        let open = 0u64
-        let secs: Vec<u64> = []
-        let tokens: Vec<u64> = []
-        for j in jobs {
-            if !j.name.starts_with("$arm-s") || j.name[arm.len() + 2..j.name.len()].contains("-s") { continue }
-            for t in std.sys.Fs.list("$run/${j.name}")? {
-                if t.name.starts_with(".") || !(t.kind is .Dir) { continue }
-                let r = std.json.Value.parse(read("$run/${j.name}/${t.name}/result.json")) catch { std.json.Bad { .. } => .Null }
-                let outcome = field(r, ["pearl", "outcome"]).as_str() ?? ""
-                let why = field(r, ["pearl", "why"]).as_str() ?? ""
-                if outcome == "" {
-                    if field(r, ["finished_at"]).is_null() { open += 1; continue }
-                    let v = judge_harbor("$run/${j.name}/${t.name}", r)
-                    outcome = v.outcome.name()
-                    why = v.why.clone()
-                }
-                if outcome == "provider" || outcome == "infra" { dropped += 1; continue }
-                scored += 1
-                if outcome == "pass" { pass += 1 } else { say("  $outcome  ${j.name}/${t.name}  $why") }
-                secs.push(agent_seconds(r))
-                tokens.push((field(r, ["agent_result", "n_input_tokens"]).as_u64() ?? 0) + (field(r, ["agent_result", "n_output_tokens"]).as_u64() ?? 0))
-            }
+        for r in all {
+            if r.arm == arm && (r.outcome == "fail" || r.outcome == "timeout" || r.outcome == "agent-error") { say("  ${r.outcome}  ${r.job}/${r.trial}  ${r.why}") }
         }
-        say("$arm: $pass/$scored pass, $dropped dropped (provider or infra), $open unfinished, median ${median(secs)} s and ${median(tokens) / 1000}k tokens")
+        let t = tally(all, arm)
+        say("$arm: ${t.pass}/${t.scored} pass, ${t.dropped} dropped (provider or infra), ${t.open} unfinished, median ${median(t.secs)} s and ${median(t.tokens) / 1000}k tokens")
     }
 }
 
@@ -231,6 +221,27 @@ priv fn order_key(t: Trial) -> str {
     "${cut[cut.len() - 1]}/${t.task.name}/$job"
 }
 
+priv fn view(args: Vec<str>) -> u8
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll }
+    fails { Bad, std.sys.IoError, std.Malformed, std.Overflow, http.RouteConflict }
+{
+    let dir = "jobs"
+    let port = 8791u64
+    let i = 0u64
+    while i < args.len() {
+        if args[i] == "--port" && i + 1 < args.len() { port = std.num.parse_u64(args[i + 1])?; i += 2; continue }
+        if args[i].starts_with("--") { fail Bad { why: "unknown option ${args[i]}" } }
+        dir = args[i].clone()
+        i += 1
+    }
+    if port == 0 || port > 65535 { fail Bad { why: "a port is between 1 and 65535" } }
+    let root = std.sys.Fs.resolve(dir)?
+    let _ = std.sys.Fs.list(root)?
+    say("http://127.0.0.1:$port")
+    provide { Viewer(root) } { http.serve(port.to_u16())? }
+    0
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let args = std.os.args()
@@ -241,12 +252,14 @@ pub fn main() -> u8 {
             if verb == "run" { run(rest, home, false)? }
             else if verb == "check" { run(rest, home, true)? }
             else if verb == "status" && rest.len() == 1 { status(rest[0])?; 0 }
+            else if verb == "view" { view(rest)? }
             else { std.sys.Stdio.eprintln(USAGE); 2 }
         } catch {
             Bad { why } => { std.sys.Stdio.eprintln("pearl: $why"); 1 },
             std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("pearl: cannot use $path"); 1 },
             std.Malformed { .. } => { std.sys.Stdio.eprintln("pearl: a file is not UTF-8, or an option is not a number"); 1 },
             std.Overflow { .. } => { std.sys.Stdio.eprintln("pearl: a number is too large"); 1 },
+            _ => { std.sys.Stdio.eprintln("pearl: two pages share an address"); 1 },
         }
     }
 }
