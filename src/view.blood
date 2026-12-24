@@ -2,7 +2,7 @@
 namespace pearl
 
 /// One trial of a run, Harbor's or pearl's.
-pub struct Row { arm: str, sample: str, task: str, job: str, trial: str, outcome: str, why: str, seconds: u64, tokens: u64, last: i64 }
+pub struct Row { arm: str, sample: str, task: str, job: str, trial: str, outcome: str, why: str, seconds: u64, tokens: u64, last: i64, cost: f64 = 0.0 }
 
 /// A trial nothing wrote to for this long was interrupted. The longest command an agent may run
 /// without a word is shorter.
@@ -96,6 +96,9 @@ header{max-width:1200px;margin:0 auto;padding:18px 20px 0;display:flex;align-ite
 .run{display:block;text-decoration:none;border:1px solid var(--line);background:var(--card);padding:16px 18px;margin:0 0 14px}.run:hover{border-color:var(--red);color:inherit}.run.live{border-left:3px solid var(--red)}
 .top{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px}.top b{font-size:18px;overflow-wrap:anywhere}.top .pill{margin:0}.top .when{margin-left:auto}.run p{margin:6px 0 0;overflow-wrap:anywhere}.run .arms span{margin-right:22px;display:inline-block}
 .bar{display:flex;gap:2px;height:14px;margin:12px 0 8px}.bar i{min-width:3px;border:1px solid}.bar .pass{background:#f2f2f2}.bar .bad{background:var(--blood);border-color:var(--blood)}.bar .running{background:repeating-linear-gradient(90deg,var(--red) 0 3px,transparent 3px 7px)}.bar .infra{background:repeating-linear-gradient(135deg,#777 0 2px,transparent 2px 6px);border:1px solid #777}.bar .todo{border:1px dashed #554}
+.vs{border:1px solid var(--line);background:var(--card);padding:4px 18px 14px;margin:0 0 14px}.vs h3{margin:14px 0 10px;font-size:18px}.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:16px 24px;margin:0 0 14px}
+.figs b{display:block;font:700 52px/1 "Libre Caslon Condensed","Times New Roman",serif}.figs .more b{color:var(--red)}.figs span{display:block;color:var(--dim);font-size:13px}
+.d td{padding:5px 14px 5px 0;white-space:nowrap}.axis{display:inline-block;position:relative;width:200px;height:12px;margin-right:12px;vertical-align:middle;background:linear-gradient(90deg,transparent calc(50% - .5px),#8a8080 0 calc(50% + .5px),transparent 0)}.axis i{position:absolute;top:0;bottom:0}.axis .less{right:50%;background:#f2f2f2}.axis .more{left:50%;background:var(--blood)}
 .done{border-color:#f2f2f2}@media(max-width:600px){header{padding:14px 14px 0}.top .when{margin-left:0;width:100%}.session.child{margin-left:0}main{padding:18px 14px 60px}}
 """
 
@@ -230,8 +233,106 @@ priv fn index(root: str, kept: std.sync.Shared<std.sync.Mutex<Vec<Card>>>) -> st
     page("Runs", live, body)
 }
 
+// Arm against arm
+
+/// An arm against the base, over the tasks where both have a scored trial. Each task weighs the
+/// same: with medians over all trials, an arm that lost its long tasks would look fast.
+pub struct Delta { ratio: f64, lower: u64, tasks: u64 }
+
+priv fn middle(xs: Vec<f64>) -> f64 {
+    if xs.len() == 0 { return 0.0 }
+    let s = xs.clone()
+    s.sort_by { (a: f64, b: f64) -> std.Ordering => if a < b { std.Ordering.Less } else if a > b { std.Ordering.Greater } else { std.Ordering.Equal } }
+    let m = s.len() / 2
+    if s.len() % 2 == 1 { s[m] } else { (s[m - 1] + s[m]) / 2.0 }
+}
+
+priv fn is_scored(r: Row) -> bool { r.outcome == "pass" || r.outcome == "fail" || r.outcome == "timeout" || r.outcome == "agent-error" }
+
+/// `what` is time, tokens or cost. Zero when the arm has no scored trial of the task.
+pub fn typical(all: Vec<Row>, arm: str, task: str, what: str) -> f64 {
+    let xs: Vec<f64> = []
+    for r in all {
+        if r.arm == arm && r.task == task && is_scored(r) {
+            xs.push(if what == "time" { r.seconds.to_f64() } else if what == "tokens" { r.tokens.to_f64() } else { r.cost })
+        }
+    }
+    middle(xs)
+}
+
+pub fn against(all: Vec<Row>, base: str, arm: str, tasks: Vec<str>, what: str) -> Delta {
+    let ratios: Vec<f64> = []
+    let lower = 0u64
+    for t in tasks {
+        let a = typical(all, base, t, what)
+        let b = typical(all, arm, t, what)
+        if a <= 0.0 || b <= 0.0 { continue }
+        ratios.push(b / a)
+        if b < a { lower += 1 }
+    }
+    Delta { ratio: middle(ratios), lower, tasks: ratios.len() }
+}
+
+/// Whether two pass rates differ by more than luck would explain, nineteen times out of twenty.
+pub fn differs(a: Tally, b: Tally) -> bool {
+    if a.scored == 0 || b.scored == 0 { return false }
+    let n = a.scored.to_f64()
+    let m = b.scored.to_f64()
+    let p = (a.pass + b.pass).to_f64() / (n + m)
+    let d = a.pass.to_f64() / n - b.pass.to_f64() / m
+    d * d > 1.96 * 1.96 * p * (1.0 - p) * (1.0 / n + 1.0 / m)
+}
+
+/// `1.2` is `+20%`.
+pub fn percent(ratio: f64) -> str {
+    let d = (ratio - 1.0) * 100.0
+    let n = (std.f64.abs(d) + 0.5).to_u64()
+    if n == 0 { "0%" } else if d < 0.0 { "−$n%" } else { "+$n%" }
+}
+
+priv fn versus(all: Vec<Row>, arms: Vec<str>, tasks: Vec<str>) -> str {
+    let base = if arms.contains("bare") { "bare" } else { arms[0].clone() }
+    let out = "<h2>Against ${esc(base)}</h2>"
+    let b = tally(all, base)
+    for arm in arms {
+        if arm == base { continue }
+        let a = tally(all, arm)
+        if a.scored == 0 || b.scored == 0 { out.push("<p>${esc(arm)}: no scored trial on both sides yet.</p>"); continue }
+        out.push("<section class=\"vs\"><h3>${esc(arm)}</h3><div class=\"figs\">")
+        let points = (a.pass.to_f64() / a.scored.to_f64() - b.pass.to_f64() / b.scored.to_f64() + 1.0) * 100.0
+        // Points, not percent: 50% to 60% is ten points.
+        let shown = percent(points / 100.0).replace("%", "")
+        out.push("<div><b>$shown</b> points passed<span>${a.pass}/${a.scored} against ${b.pass}/${b.scored}. ${if differs(a, b) { "More than luck." } else { "Too close to call." }}</span></div>")
+        for (what, name, less) in [("time", "agent time", "faster"), ("tokens", "tokens", "lighter"), ("cost", "cost", "cheaper")] {
+            let d = against(all, base, arm, tasks, what)
+            if d.tasks == 0 { continue }
+            out.push("<div class=\"${if d.ratio > 1.0 { "more" } else { "less" }}\"><b>${percent(d.ratio)}</b> $name<span>$less on ${d.lower} of ${d.tasks} tasks</span></div>")
+        }
+        out.push("</div><div class=\"scroll\"><table class=\"d\"><tr><th>Task</th><th>Agent time</th><th>Tokens</th></tr>")
+        for t in tasks {
+            out.push("<tr><td>${esc(t)}</td>")
+            for what in ["time", "tokens"] {
+                let from_ = typical(all, base, t, what)
+                let to = typical(all, arm, t, what)
+                if from_ <= 0.0 || to <= 0.0 { out.push("<td class=\"dim\">not on both sides</td>"); continue }
+                let r = to / from_
+                let w = (std.num.min(std.f64.abs(r - 1.0), 1.0) * 50.0 + 0.5).to_u64()
+                out.push("<td><span class=\"axis\"><i class=\"${if r > 1.0 { "more" } else { "less" }}\" style=\"width:$w%\"></i></span>${percent(r)}</td>")
+            }
+            out.push("</tr>")
+        }
+        out.push("</table></div></section>")
+    }
+    out.push("<p class=\"dim\">Per task, median of the arm over median of ${esc(base)}; the large figures are the median over the tasks. Bars stop at 100%. Sub-agents included.</p>")
+    out
+}
+
 priv fn run_page(root: str, run: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let all = rows("$root/$run")?
+    for i in 0..all.len() {
+        let db = "$root/$run/${all[i].job}/${all[i].trial}/agent/opencode-v2/xdg-data/opencode/opencode.db"
+        if is_scored(all[i]) { try { let (tokens, cost) = spent(db)?; all[i].tokens = tokens; all[i].cost = cost } catch { _ => () } }
+    }
     let arms: Vec<str> = []
     let tasks: Vec<str> = []
     let samples: Vec<str> = []
@@ -264,7 +365,9 @@ priv fn run_page(root: str, run: str) -> str needs { std.sys.Fs, std.sys.Clock }
         }
         body.push("</tr>")
     }
-    body.push("</table></div><h2>By arm</h2><div class=\"scroll\"><table><tr><th>Arm</th><th>Pass</th><th>Not scored</th><th>Unfinished</th><th>Median agent time</th><th>Median tokens</th></tr>")
+    body.push("</table></div>")
+    if arms.len() > 1 { body.push(versus(all, arms, tasks)) }
+    body.push("<h2>By arm</h2><div class=\"scroll\"><table><tr><th>Arm</th><th>Pass</th><th>Not scored</th><th>Unfinished</th><th>Median agent time</th><th>Median tokens</th></tr>")
     for a in arms {
         let t = tally(all, a)
         body.push("<tr><td>${esc(a)}</td><td>${t.pass}/${t.scored}</td><td>${t.dropped}</td><td>${t.open}</td><td>${clock(median(t.secs).to_i64() * 1000)}</td><td>${thousands(median(t.tokens))}</td></tr>")

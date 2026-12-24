@@ -73,3 +73,21 @@ test "the home page says how each run stands" {
         }
     }
 }
+
+priv fn a_row(arm: str, task: str, outcome: str, seconds: u64) -> Row {
+    Row { arm: arm.clone(), sample: "1", task: task.clone(), job: "", trial: "", outcome: outcome.clone(), why: "", seconds, tokens: 10, last: 0 }
+}
+
+test "an arm is compared task by task, on what both sides scored" {
+    let all: Vec<Row> = [
+        a_row("bare", "long", "pass", 1000), a_row("new", "long", "pass", 500),
+        a_row("bare", "short", "pass", 10), a_row("new", "short", "fail", 9),
+        a_row("bare", "lost", "pass", 9000), a_row("new", "lost", "infra", 1),
+    ]
+    let d = against(all, "bare", "new", ["long", "lost", "short"], "time")
+    assert d.tasks == 2 && d.lower == 2
+    assert percent(d.ratio) == "−30%"
+    assert against(all, "bare", "new", ["long"], "cost").tasks == 0
+    assert !differs(Tally { pass: 28, scored: 28 }, Tally { pass: 27, scored: 28 })
+    assert differs(Tally { pass: 28, scored: 28 }, Tally { pass: 14, scored: 28 })
+}

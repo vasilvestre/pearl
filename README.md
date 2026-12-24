@@ -117,6 +117,7 @@ Paths inside a job are relative to the folder you run pearl from.
 
 - The home page: every run, its state, its score per arm, and when it was last active.
 - The run: every task, arm and sample, with what passed, failed, runs or has not started.
+- The arms against each other: points passed, agent time, tokens and cost, task by task, and whether the gap in passes is more than luck.
 - The trial: agent, model, OpenCode version, time, tokens, cost, and why it ended that way.
 - The transcript: each message, tool call and result. It follows a pearl trial while it runs.
 - Sub-agents: each session on its own, with its agent, tokens and cost, once the agent is done.
@@ -164,7 +165,7 @@ Abandoned tries stay in `.retries/`.
 The rules are in `src/verdict.blood`, with their tests next to it.
 
 Output tokens include reasoning.
-`result.json` and `pearl status` count the main session only. The trial page of `pearl view` adds the sub-agents.
+`result.json` and `pearl status` count the main session only. The pages of a run and of a trial in `pearl view` add the sub-agents.
 
 ## Limits
 
@@ -187,7 +188,7 @@ Issues are open to everyone.
 ## Credits
 
 `video/pearl.mp4` is drawn frame by frame by `video/src/film.blood`, glow included. ffmpeg only encodes it.
-Its timings are read from `bench/overhead.jsonl`.
+Its timings are read from `bench/overhead.jsonl`, and the run it shows is a real one, in `video/run.tsv`.
 The logo is Blood's (MIT), the fonts are Libre Caslon Condensed and OpenMono (OFL).
 
 pearl is not an official Blood project, nor a Harbor or OpenCode one.

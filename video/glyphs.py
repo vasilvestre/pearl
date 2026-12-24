@@ -11,7 +11,7 @@ import re, sys
 from fontTools.pens.svgPathPen import SVGPathPen
 from fontTools.ttLib import TTFont
 
-CHARS = [chr(c) for c in range(32, 127)] + list("×→")
+CHARS = [chr(c) for c in range(32, 127)] + list("×→−…·▶’")
 for key, name in (("serif", "LibreCaslonCondensedwght700.ttf"), ("mono", "om500.woff2"), ("bold", "om700.woff2")):
     font = TTFont(f"{sys.argv[1]}/{name}")
     glyphs, cmap, unit = font.getGlyphSet(), font.getBestCmap(), font["head"].unitsPerEm

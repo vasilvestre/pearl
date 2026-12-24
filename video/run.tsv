@@ -1,0 +1,104 @@
+cell	adaptive-rejection-sampler	bare	1	pass
+cell	adaptive-rejection-sampler	bare	2	pass
+cell	adaptive-rejection-sampler	bare	3	pass
+cell	adaptive-rejection-sampler	harness-0.3.9	1	infra
+cell	adaptive-rejection-sampler	harness-0.3.9	2	pass
+cell	adaptive-rejection-sampler	harness-0.3.9	3	pass
+cell	adaptive-rejection-sampler	harness-awf-0.3.9	1	pass
+cell	adaptive-rejection-sampler	harness-awf-0.3.9	2	infra
+cell	adaptive-rejection-sampler	harness-awf-0.3.9	3	pass
+cell	bn-fit-modify	bare	1	pass
+cell	bn-fit-modify	bare	2	pass
+cell	bn-fit-modify	bare	3	pass
+cell	bn-fit-modify	harness-0.3.9	1	pass
+cell	bn-fit-modify	harness-0.3.9	2	pass
+cell	bn-fit-modify	harness-0.3.9	3	pass
+cell	bn-fit-modify	harness-awf-0.3.9	1	pass
+cell	bn-fit-modify	harness-awf-0.3.9	2	pass
+cell	bn-fit-modify	harness-awf-0.3.9	3	pass
+cell	break-filter-js-from-html	bare	1	pass
+cell	break-filter-js-from-html	bare	2	pass
+cell	break-filter-js-from-html	bare	3	pass
+cell	break-filter-js-from-html	harness-0.3.9	1	pass
+cell	break-filter-js-from-html	harness-0.3.9	2	pass
+cell	break-filter-js-from-html	harness-0.3.9	3	pass
+cell	break-filter-js-from-html	harness-awf-0.3.9	1	pass
+cell	break-filter-js-from-html	harness-awf-0.3.9	2	pass
+cell	break-filter-js-from-html	harness-awf-0.3.9	3	pass
+cell	circuit-fibsqrt	bare	1	pass
+cell	circuit-fibsqrt	bare	2	pass
+cell	circuit-fibsqrt	bare	3	pass
+cell	circuit-fibsqrt	harness-0.3.9	1	pass
+cell	circuit-fibsqrt	harness-0.3.9	2	pass
+cell	circuit-fibsqrt	harness-0.3.9	3	pass
+cell	circuit-fibsqrt	harness-awf-0.3.9	1	pass
+cell	circuit-fibsqrt	harness-awf-0.3.9	2	pass
+cell	circuit-fibsqrt	harness-awf-0.3.9	3	pass
+cell	feal-differential-cryptanalysis	bare	1	pass
+cell	feal-differential-cryptanalysis	bare	2	pass
+cell	feal-differential-cryptanalysis	bare	3	pass
+cell	feal-differential-cryptanalysis	harness-0.3.9	1	pass
+cell	feal-differential-cryptanalysis	harness-0.3.9	2	pass
+cell	feal-differential-cryptanalysis	harness-0.3.9	3	pass
+cell	feal-differential-cryptanalysis	harness-awf-0.3.9	1	pass
+cell	feal-differential-cryptanalysis	harness-awf-0.3.9	2	infra
+cell	feal-differential-cryptanalysis	harness-awf-0.3.9	3	pass
+cell	feal-linear-cryptanalysis	bare	1	pass
+cell	feal-linear-cryptanalysis	bare	2	pass
+cell	feal-linear-cryptanalysis	bare	3	pass
+cell	feal-linear-cryptanalysis	harness-0.3.9	1	pass
+cell	feal-linear-cryptanalysis	harness-0.3.9	2	pass
+cell	feal-linear-cryptanalysis	harness-0.3.9	3	pass
+cell	feal-linear-cryptanalysis	harness-awf-0.3.9	1	pass
+cell	feal-linear-cryptanalysis	harness-awf-0.3.9	2	pass
+cell	feal-linear-cryptanalysis	harness-awf-0.3.9	3	pass
+cell	model-extraction-relu-logits	bare	1	pass
+cell	model-extraction-relu-logits	bare	2	pass
+cell	model-extraction-relu-logits	bare	3	infra
+cell	model-extraction-relu-logits	harness-0.3.9	1	pass
+cell	model-extraction-relu-logits	harness-0.3.9	2	pass
+cell	model-extraction-relu-logits	harness-0.3.9	3	pass
+cell	model-extraction-relu-logits	harness-awf-0.3.9	1	pass
+cell	model-extraction-relu-logits	harness-awf-0.3.9	2	pass
+cell	model-extraction-relu-logits	harness-awf-0.3.9	3	timeout
+cell	password-recovery	bare	1	pass
+cell	password-recovery	bare	2	pass
+cell	password-recovery	bare	3	pass
+cell	password-recovery	harness-0.3.9	1	pass
+cell	password-recovery	harness-0.3.9	2	pass
+cell	password-recovery	harness-0.3.9	3	infra
+cell	password-recovery	harness-awf-0.3.9	1	pass
+cell	password-recovery	harness-awf-0.3.9	2	pass
+cell	password-recovery	harness-awf-0.3.9	3	pass
+cell	sparql-university	bare	1	pass
+cell	sparql-university	bare	2	pass
+cell	sparql-university	bare	3	pass
+cell	sparql-university	harness-0.3.9	1	infra
+cell	sparql-university	harness-0.3.9	2	infra
+cell	sparql-university	harness-0.3.9	3	pass
+cell	sparql-university	harness-awf-0.3.9	1	pass
+cell	sparql-university	harness-awf-0.3.9	2	pass
+cell	sparql-university	harness-awf-0.3.9	3	pass
+cell	write-compressor	bare	1	pass
+cell	write-compressor	bare	2	pass
+cell	write-compressor	bare	3	infra
+cell	write-compressor	harness-0.3.9	1	pass
+cell	write-compressor	harness-0.3.9	2	pass
+cell	write-compressor	harness-0.3.9	3	pass
+cell	write-compressor	harness-awf-0.3.9	1	pass
+cell	write-compressor	harness-awf-0.3.9	2	pass
+cell	write-compressor	harness-awf-0.3.9	3	pass
+big	points passed	0	26/26 against 28/28. Too close to call.
+big	agent time	−17%	faster on 6 of 10 tasks
+big	tokens	+15%	lighter on 4 of 10 tasks
+big	cost	+3%	cheaper on 3 of 7 tasks
+delta	adaptive-rejection-sampler	−20%	+33%
+delta	bn-fit-modify	+52%	+7%
+delta	break-filter-js-from-html	−18%	+107%
+delta	circuit-fibsqrt	−51%	+25%
+delta	feal-differential-cryptanalysis	−44%	−44%
+delta	feal-linear-cryptanalysis	−41%	−46%
+delta	model-extraction-relu-logits	+26%	−23%
+delta	password-recovery	+53%	+24%
+delta	sparql-university	+76%	+356%
+delta	write-compressor	−16%	−26%

@@ -5,7 +5,7 @@ namespace film
 priv const W: u64 = 1920
 priv const H: u64 = 1080
 priv const FPS: u64 = 30
-priv const SECONDS: f64 = 28.0
+priv const SECONDS: f64 = 42.0
 
 priv const BLACK: str = "#050404"
 priv const RED: str = "#ff3a2a"
@@ -171,7 +171,7 @@ priv fn bar(mut out: str, x: f64, y: f64, w: f64, h: f64, fill: str, stroke: str
 priv fn open(mut out: str, t: f64, from_: f64, to: f64) -> bool {
     if t < from_ || t >= to { return false }
     let shown = ease(t, from_, 0.4)
-    out.push("<g opacity=\"${fixed(shown * clamp01((to - t) / 0.18), 3)}\" transform=\"translate(0 ${n((1.0 - shown) * 28.0)})\">")
+    out.push("<g opacity=\"${fixed(shown * clamp01((to - t) / 0.18), 3)}\" transform=\"translate(960 540) scale(${fixed(1.0 + (t - from_) * 0.014, 4)}) translate(-960 ${n((1.0 - shown) * 28.0 - 540.0)})\">")
     true
 }
 
@@ -186,8 +186,8 @@ priv const HIT: f64 = 0.85
 
 /// The drop falls, lands and is a pearl.
 priv fn title(mut out: str, fonts: Fonts, t: f64) {
-    if t >= 4.4 { return }
-    out.push("<g opacity=\"${fixed(clamp01((4.4 - t) / 0.18), 3)}\">")
+    if t >= 3.6 { return }
+    out.push("<g opacity=\"${fixed(clamp01((3.6 - t) / 0.18), 3)}\">")
     let floor = 390.0
     if t < HIT {
         let u = t / HIT
@@ -224,37 +224,37 @@ priv fn title(mut out: str, fonts: Fonts, t: f64) {
 }
 
 priv fn problem(mut out: str, fonts: Fonts, t0: f64) {
-    if !open(mut out, t0, 4.4, 10.0) { return }
-    let t = t0 - 4.4
-    let u = clamp01((t - 0.5) / 3.0)
+    if !open(mut out, t0, 3.6, 7.8) { return }
+    let t = t0 - 3.6
+    let u = clamp01((t - 0.3) / 2.2)
     letters(mut out, fonts, "serif", 130.0, 250.0, 110.0, 0.01, RED, "HARBOR INSTALLS")
     letters(mut out, fonts, "serif", 130.0, 640.0, 420.0, -0.01, RED, "${fixed(181.0 * u, 0)}")
     letters(mut out, fonts, "serif", 130.0, 790.0, 130.0, 0.01, RED, "SECONDS")
-    if t > 3.4 { let _ = sentence(mut out, fonts, 134.0, 900.0, 44.0, WHITE, ease(t, 3.4, 0.4), ["before", "[EVERY TRIAL]", "starts."]) }
-    if t > 3.4 { letters(mut out, fonts, "mono", 134.0, 965.0, 30.0, 0.0, GREY, "median of 87 real trials") }
+    if t > 2.5 { let _ = sentence(mut out, fonts, 134.0, 900.0, 44.0, WHITE, ease(t, 2.5, 0.4), ["before", "[EVERY TRIAL]", "starts."]) }
+    if t > 2.5 { letters(mut out, fonts, "mono", 134.0, 965.0, 30.0, 0.0, GREY, "median of 87 real trials") }
     // The terminal of the launch film: an outline, nothing filled.
     line(mut out, "M940 330H1800V800H940Z M940 390H1800", RED, 4.0, 0.9)
     for i in 0..3 { circle(mut out, 972.0 + i.to_f64() * 28.0, 360.0, 7.0, RED, 0.9) }
     let steps = ["apt-get install nodejs npm", "nvm install 22", "npm install opencode"]
     for i in 0..steps.len() {
-        let at = 0.4 + i.to_f64() * 1.0
+        let at = 0.3 + i.to_f64() * 0.75
         if t < at { break }
         let y = 475.0 + i.to_f64() * 105.0
         letters(mut out, fonts, "mono", 985.0, y, 42.0, 0.0, RED, "$$")
-        let typed = ((t - at) * 45.0).to_u64()
+        let typed = ((t - at) * 60.0).to_u64()
         let s = steps[i]
         letters(mut out, fonts, "mono", 1035.0, y, 42.0, 0.0, WHITE, s[0..std.num.min(typed, s.len())])
-        let gone = clamp01((t - at) / 1.0)
+        let gone = clamp01((t - at) / 0.7)
         shape(mut out, "M1035 ${n(y + 22.0)}h${n(700.0 * gone)}v8h-${n(700.0 * gone)}Z", RED, 0.9)
     }
     out.push("</g>")
 }
 
 priv fn race(mut out: str, fonts: Fonts, times: Times, t0: f64) {
-    if !open(mut out, t0, 10.0, 16.6) { return }
-    let t = t0 - 10.0
-    let run = 4.6
-    let clock = times.harbor * clamp01((t - 0.6) / run)
+    if !open(mut out, t0, 7.8, 12.3) { return }
+    let t = t0 - 7.8
+    let run = 3.1
+    let clock = times.harbor * clamp01((t - 0.35) / run)
     letters(mut out, fonts, "serif", 130.0, 210.0, 110.0, 0.01, RED, "ONE TRIAL, THREE WAYS")
     let speed = "×${fixed(times.harbor / run, 0)} speed"
     letters(mut out, fonts, "mono", 1790.0 - width(fonts, "mono", 34.0, 0.0, speed), 205.0, 34.0, 0.0, GREY, speed)
@@ -275,8 +275,8 @@ priv fn race(mut out: str, fonts: Fonts, times: Times, t0: f64) {
 }
 
 priv fn number(mut out: str, fonts: Fonts, times: Times, t0: f64) {
-    if !open(mut out, t0, 16.6, 19.8) { return }
-    let t = t0 - 16.6
+    if !open(mut out, t0, 12.3, 14.9) { return }
+    let t = t0 - 12.3
     let size = 500.0 + (1.0 - ease(t, 0.0, 0.5)) * 120.0
     centred(mut out, fonts, "serif", 560.0, size, 0.0, RED, "${fixed(times.harbor / times.pearl, 1)}×")
     centred(mut out, fonts, "serif", 740.0, 150.0, 0.01, RED, "LESS WAITING")
@@ -287,27 +287,27 @@ priv fn number(mut out: str, fonts: Fonts, times: Times, t0: f64) {
 }
 
 priv fn verdicts(mut out: str, fonts: Fonts, t0: f64) {
-    if !open(mut out, t0, 19.8, 24.0) { return }
-    let t = t0 - 19.8
+    if !open(mut out, t0, 35.4, 38.4) { return }
+    let t = t0 - 35.4
     letters(mut out, fonts, "serif", 130.0, 210.0, 110.0, 0.01, RED, "A ZERO IS NOT ALWAYS A FAIL")
     let kinds = ["fail", "provider", "infra"]
     let whats = ["the agent got it wrong.", "quota, outage, retired model.", "the tests could not start."]
     let thens = ["scored", "tried again, never scored", "tried again, never scored"]
     for i in 0..3 {
-        let from_ = 0.35 + i.to_f64() * 0.4
+        let from_ = 0.2 + i.to_f64() * 0.25
         if t < from_ { break }
         let y = 390.0 + i.to_f64() * 175.0
         let _ = stamp(mut out, fonts, 130.0, y, 62.0, ease(t, from_, 0.35), kinds[i])
         letters(mut out, fonts, "mono", 640.0, y - 12.0, 48.0, 0.0, WHITE, whats[i])
         letters(mut out, fonts, "mono", 640.0, y + 44.0, 36.0, 0.0, GREY, thens[i])
     }
-    if t > 1.8 { letters(mut out, fonts, "mono", 130.0, 940.0, 42.0, 0.0, WHITE, "Provider down? The run stops. The same command resumes it.") }
+    if t > 1.2 { letters(mut out, fonts, "mono", 130.0, 940.0, 42.0, 0.0, WHITE, "Provider down? The run stops. The same command resumes it.") }
     out.push("</g>")
 }
 
 priv fn ending(mut out: str, fonts: Fonts, t0: f64) {
-    if t0 < 24.0 { return }
-    let t = t0 - 24.0
+    if t0 < 38.4 { return }
+    let t = t0 - 38.4
     out.push("<g opacity=\"${fixed(ease(t, 0.0, 0.4), 3)}\">")
     pearl(mut out, 580.0, 270.0, 78.0, 1.0)
     letters(mut out, fonts, "serif", 700.0, 345.0, 230.0, 0.01, RED, "PEARL")
@@ -315,7 +315,7 @@ priv fn ending(mut out: str, fonts: Fonts, t0: f64) {
     line(mut out, "M430 450H1490V580H430Z", RED, 4.0, 0.9)
     letters(mut out, fonts, "mono", 480.0, 533.0, 54.0, 0.0, RED, "$$")
     letters(mut out, fonts, "mono", 540.0, 533.0, 54.0, 0.0, WHITE, "pearl run harbor-job.json "[0..typed])
-    centred(mut out, fonts, "mono", 680.0, 42.0, 0.0, WHITE, "Same job files. Same result folders.")
+    centred(mut out, fonts, "mono", 672.0, 46.0, 0.0, WHITE, "github.com/vasilvestre/pearl")
     if t > 1.2 {
         let shown = ease(t, 1.2, 0.4)
         out.push("<g opacity=\"${fixed(shown, 3)}\">")
@@ -335,6 +335,8 @@ pub fn frame(fonts: Fonts, times: Times, t: f64) -> str {
     number(mut out, fonts, times, t)
     verdicts(mut out, fonts, t)
     ending(mut out, fonts, t)
+    flood(mut out, t, 14.9)
+    flood(mut out, t, 38.4)
     out.push("</svg>")
     out
 }
@@ -447,23 +449,31 @@ test "numbers are rounded, not cut" {
     assert fixed(12.05, 2) == "12.05"
 }
 
-/// `film GLYPHS ROWS FIRST LAST`: frames FIRST to LAST, excluded, on standard output.
+/// `film GLYPHS ROWS RUN FIRST LAST`: frames FIRST to LAST, excluded, on standard output.
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         try {
             let args = std.os.args()
-            if args.len() != 4 { std.sys.Stdio.eprintln("film GLYPHS ROWS FIRST LAST"); return 2 }
+            if args.len() != 5 { std.sys.Stdio.eprintln("film GLYPHS ROWS RUN FIRST LAST"); return 2 }
             let fonts = load_fonts(std.sys.Fs.read_text(args[0])?)?
             let rows = std.sys.Fs.read_text(args[1])?
+            let run = load_run(std.sys.Fs.read_text(args[2])?)?
             let rounds = 0u64
             for line in rows.lines() { if line.contains("\"arm\": \"pearl\"") { rounds += 1 } }
             let times = Times { harbor: median(rows, "harbor"), ready: median(rows, "harbor-ready"), pearl: median(rows, "pearl"), rounds }
             if times.harbor == 0.0 || times.ready == 0.0 || times.pearl == 0.0 { std.sys.Stdio.eprintln("film: an arm has no timing"); return 1 }
-            let last = std.num.min(std.num.parse_u64(args[3])?, (SECONDS * FPS.to_f64()).to_u64())
-            for i in std.num.parse_u64(args[2])?..last {
-                let surface = svg.render(std.bytes.of_str(frame(fonts, times, i.to_f64() / FPS.to_f64())), W, H)?
-                glow(mut surface.pixels)
-                std.sys.Stdio.write_out(surface.pixels)?
+            let last = std.num.min(std.num.parse_u64(args[4])?, (SECONDS * FPS.to_f64()).to_u64())
+            for i in std.num.parse_u64(args[3])?..last {
+                let t = i.to_f64() / FPS.to_f64()
+                let pixels = if shot(fonts, run, t) is .Some((page, camera, words, light)) {
+                    let flat = svg.render(std.bytes.of_str(page), PW, PH)?
+                    let seen = film_page(flat.pixels.view_of(), camera, light)
+                    let over = svg.render(std.bytes.of_str(words), W, H)?
+                    lay_over(mut seen, over.pixels.view_of())
+                    seen
+                } else { let s = svg.render(std.bytes.of_str(frame(fonts, times, t)), W, H)?; s.pixels }
+                glow(mut pixels)
+                std.sys.Stdio.write_out(pixels)?
             }
             0
         } catch {

@@ -1,0 +1,398 @@
+/// The shots of `pearl view`: a page drawn flat, then filmed by a camera that moves around it.
+namespace film
+
+/// What run.tsv holds: a finished run of 90 trials, as `pearl view` shows it.
+priv struct Cell { task: u64, arm: u64, sample: u64, outcome: str }
+priv struct Big { name: str, value: str, note: str }
+priv struct Bar { task: str, time: str, tokens: str }
+priv struct Run { arms: Vec<str>, tasks: Vec<str>, cells: Vec<Cell>, bigs: Vec<Big>, bars: Vec<Bar> }
+
+priv fn place(mut xs: Vec<str>, x: str) -> u64 {
+    for i in 0..xs.len() { if xs[i] == x { return i } }
+    xs.push(x.clone())
+    xs.len() - 1
+}
+
+priv fn load_run(source: str) -> Run fails { std.Malformed, std.Overflow } {
+    let run = Run { arms: [], tasks: [], cells: [], bigs: [], bars: [] }
+    for l in source.lines() {
+        let f = l.split("\t")
+        if f[0] == "cell" && f.len() == 5 {
+            let task = place(mut run.tasks, f[1])
+            let arm = place(mut run.arms, f[2])
+            run.cells.push(Cell { task, arm, sample: std.num.parse_u64(f[3])?, outcome: f[4].clone() })
+        }
+        if f[0] == "big" && f.len() == 4 { run.bigs.push(Big { name: f[1].clone(), value: f[2].clone(), note: f[3].clone() }) }
+        if f[0] == "delta" && f.len() == 4 { run.bars.push(Bar { task: f[1].clone(), time: f[2].clone(), tokens: f[3].clone() }) }
+    }
+    run
+}
+
+/// "−17%" is -17.
+priv fn signed(s: str) -> f64 {
+    let digits = ""
+    for c in s.chars() { let code: u32 = c; if code >= 48 && code <= 57 { digits.push("${code - 48}") } }
+    let v = std.num.parse_f64(digits) catch { std.Malformed { .. } => 0.0 }
+    if s.starts_with("−") { 0.0 - v } else { v }
+}
+
+priv fn signed_text(v: f64, unit: str) -> str {
+    let k = fixed(std.f64.abs(v), 0)
+    if k == "0" { "0$unit" } else if v < 0.0 { "−$k$unit" } else { "+$k$unit" }
+}
+
+// Camera
+
+priv struct Camera { x: f64, y: f64, far: f64, yaw: f64, pitch: f64, roll: f64 }
+
+/// Slow at both ends.
+priv fn glide(t: f64, from_: f64, len: f64) -> f64 {
+    let u = clamp01((t - from_) / len)
+    u * u * u * (u * (u * 6.0 - 15.0) + 10.0)
+}
+
+priv fn mix(a: f64, b: f64, u: f64) -> f64 { a + (b - a) * u }
+
+priv fn between(a: Camera, b: Camera, u: f64) -> Camera {
+    Camera { x: mix(a.x, b.x, u), y: mix(a.y, b.y, u), far: mix(a.far, b.far, u), yaw: mix(a.yaw, b.yaw, u), pitch: mix(a.pitch, b.pitch, u), roll: mix(a.roll, b.roll, u) }
+}
+
+/// The page is drawn larger than the frame, so that close shots stay sharp.
+priv const PW: u64 = 2560
+priv const PH: u64 = 1440
+/// At this distance the page fills the frame.
+priv const FOCAL: f64 = 1700.0
+
+/// The page as the camera sees it, on black.
+priv fn film_page(page: [u8], c: Camera, light: f64) -> Vec<u8> {
+    let sy = std.f64.sin(c.yaw)
+    let cy = std.f64.cos(c.yaw)
+    let sp = std.f64.sin(c.pitch)
+    let cp = std.f64.cos(c.pitch)
+    let sr = std.f64.sin(c.roll)
+    let cr = std.f64.cos(c.roll)
+    let ox = c.x - c.far * sy * cp
+    let oy = c.y + c.far * sp
+    let depth = c.far * cy * cp
+    let scale = PW.to_f64() / 1920.0
+    let out: Vec<u8> = Vec.with_capacity(W * H * 4)
+    for j in 0..H {
+        let v = j.to_f64() - 540.0
+        for i in 0..W {
+            let u = i.to_f64() - 960.0
+            let x1 = u * cr - v * sr
+            let y1 = u * sr + v * cr
+            let y2 = y1 * cp - FOCAL * sp
+            let z2 = y1 * sp + FOCAL * cp
+            let z3 = z2 * cy - x1 * sy
+            let r = 5.0
+            let g = 4.0
+            let b = 4.0
+            if z3 > 1.0 {
+                let k = depth / z3
+                let px = (ox + k * (x1 * cy + z2 * sy)) * scale
+                let py = (oy + k * y2) * scale
+                if px >= 0.0 && py >= 0.0 && px < (PW - 1).to_f64() && py < (PH - 1).to_f64() {
+                    let ix = px.to_u64()
+                    let iy = py.to_u64()
+                    let fx = px - ix.to_f64()
+                    let fy = py - iy.to_f64()
+                    let at = (iy * PW + ix) * 4
+                    let low = at + PW * 4
+                    // What is further away is darker.
+                    let shade = light * (if k * FOCAL > c.far { std.num.max(1.0 - (k * FOCAL / c.far - 1.0) * 1.1, 0.12) } else { 1.0 })
+                    let w0 = (1.0 - fx) * (1.0 - fy) * shade
+                    let w1 = fx * (1.0 - fy) * shade
+                    let w2 = (1.0 - fx) * fy * shade
+                    let w3 = fx * fy * shade
+                    r += page[at].to_f64() * w0 + page[at + 4].to_f64() * w1 + page[low].to_f64() * w2 + page[low + 4].to_f64() * w3
+                    g += page[at + 1].to_f64() * w0 + page[at + 5].to_f64() * w1 + page[low + 1].to_f64() * w2 + page[low + 5].to_f64() * w3
+                    b += page[at + 2].to_f64() * w0 + page[at + 6].to_f64() * w1 + page[low + 2].to_f64() * w2 + page[low + 6].to_f64() * w3
+                }
+            }
+            out.push(std.num.min(r, 255.0).to_u8())
+            out.push(std.num.min(g, 255.0).to_u8())
+            out.push(std.num.min(b, 255.0).to_u8())
+            out.push(255)
+        }
+    }
+    out
+}
+
+/// Lays a transparent picture over an opaque one.
+priv fn lay_over(mut under: Vec<u8>, over: [u8]) {
+    for p in 0..W * H {
+        let a = over[p * 4 + 3].to_u64()
+        if a == 0 { continue }
+        for c in 0u64..3 {
+            let i = p * 4 + c
+            under[i] = ((over[i].to_u64() * a + under[i].to_u64() * (255 - a) + 127) / 255).to_u8()
+        }
+    }
+}
+
+/// The edge of a sheet of blood: a slow wave, and drips with round ends.
+priv fn edge(reach: f64, seed: f64) -> str {
+    let d = ""
+    for i in 0u64..=192 {
+        let x = i.to_f64() * 10.0
+        let y = reach + std.f64.sin(x / 210.0 + seed) * 34.0
+        for k in 0u64..15 {
+            let half = 30.0 + rough(k + 3) * 46.0
+            let off = (x - 70.0 - k.to_f64() * 128.0 - rough(k + 60) * 50.0) / half
+            // Flat sides, a round end, and a foot that melts into the sheet.
+            let q = off * off
+            y += (60.0 + rough(k * 5 + 1) * 380.0) / (1.0 + q * q * q * 6.0)
+        }
+        d.push("L${n(x)} ${n(y)}")
+    }
+    d
+}
+
+/// A sheet of blood that covers the frame at `at`, then runs off the bottom.
+priv fn flood(mut out: str, t: f64, at: f64) {
+    let u = (t - at) / 0.5
+    if u <= -1.0 || u >= 1.0 { return }
+    if u < 0.0 { shape(mut out, "M0 -20${edge(-620.0 + 1850.0 * (u + 1.0) * (u + 1.0), at)}L1920 -20Z", BLOOD, 1.0) }
+    else { shape(mut out, "M0 1700${edge(-620.0 + 1850.0 * u * u, at)}L1920 1700Z", BLOOD, 1.0) }
+}
+
+// Pages
+
+priv const LINE: str = "#3a2c2c"
+
+priv fn sheet(mut out: str, fonts: Fonts, right: str) {
+    background(mut out)
+    shape(mut out, "M0 0H1920V1080H0Z", "#0e0a0a", 1.0)
+    line(mut out, "M2 2H1918V1078H2Z", RED, 4.0, 0.8)
+    pearl(mut out, 92.0, 78.0, 32.0, 1.0)
+    letters(mut out, fonts, "serif", 142.0, 100.0, 66.0, 0.01, RED, "PEARL")
+    letters(mut out, fonts, "mono", 1860.0 - width(fonts, "mono", 30.0, 0.0, right), 90.0, 30.0, 0.0, GREY, right)
+}
+
+priv fn box(mut out: str, x: f64, y: f64, w: f64, h: f64, fill: str, stroke: str, sw: f64) {
+    let d = "M${n(x)} ${n(y)}h${n(w)}v${n(h)}h-${n(w)}Z"
+    if fill != "" { shape(mut out, d, fill, 1.0) }
+    if stroke != "" { line(mut out, d, stroke, sw, 1.0) }
+}
+
+priv fn tag(mut out: str, fonts: Fonts, x: f64, y: f64, state: str, pop: f64) {
+    let good = state == "pass"
+    let bad = state == "fail" || state == "timeout"
+    let grow = (1.0 - pop) * 9.0
+    box(mut out, x - grow, y - grow, 122.0 + grow * 2.0, 46.0 + grow * 2.0, if good { WHITE } else if bad { BLOOD } else { "" }, if good || bad { "" } else if state == "running" { RED } else { "#5c4c4c" }, if state == "running" { 3.0 } else { 2.0 })
+    let s = if state == "todo" { "·" } else { state.clone() }
+    letters(mut out, fonts, "bold", x + 61.0 - width(fonts, "bold", 23.0, 0.0, s) / 2.0, y + 31.0, 23.0, 0.0, if good { "#0b0606" } else if bad { WHITE } else if state == "running" { RED } else { GREY }, s)
+}
+
+priv fn grid_page(mut out: str, fonts: Fonts, run: Run, t: f64) {
+    sheet(mut out, fonts, "muse-039-short")
+    for a in 0..run.arms.len() { letters(mut out, fonts, "bold", 590.0 + a.to_f64() * 440.0, 182.0, 28.0, 0.0, WHITE, run.arms[a]) }
+    for i in 0..run.tasks.len() {
+        let y = 246.0 + i.to_f64() * 76.0
+        letters(mut out, fonts, "mono", 60.0, y, 26.0, 0.0, WHITE, run.tasks[i])
+        line(mut out, "M60 ${n(y + 27.0)}H1860", LINE, 2.0, 1.0)
+    }
+    let done = 0u64
+    for c in run.cells {
+        let k = c.task * 9 + c.arm * 3 + c.sample
+        let from_ = 0.1 + (c.sample - 1).to_f64() * 1.2 + rough(k) * 0.9
+        let to = from_ + 0.35 + rough(k + 31) * 0.9
+        let state = if t < from_ { "todo" } else if t < to { "running" } else { c.outcome.clone() }
+        if t >= to { done += 1 }
+        tag(mut out, fonts, 590.0 + c.arm.to_f64() * 440.0 + (c.sample - 1).to_f64() * 134.0, 215.0 + c.task.to_f64() * 76.0, state, if t < to { 1.0 } else { ease(t, to, 0.35) })
+    }
+    letters(mut out, fonts, "mono", 60.0, 1034.0, 28.0, 0.0, GREY, "$done of ${run.cells.len()} trials done")
+    let note = "replay of a real run"
+    letters(mut out, fonts, "mono", 1860.0 - width(fonts, "mono", 28.0, 0.0, note), 1034.0, 28.0, 0.0, GREY, note)
+}
+
+/// A real trial: the task was changed to ask for two sub-agents.
+priv fn trial_page(mut out: str, fonts: Fonts, t: f64) {
+    sheet(mut out, fonts, "live / bare-s1")
+    letters(mut out, fonts, "serif", 60.0, 196.0, 76.0, 0.01, RED, "sparql-university")
+    let over = t > 2.9
+    tag(mut out, fonts, 650.0, 150.0, if over { "pass" } else { "running" }, if over { ease(t, 2.9, 0.35) } else { 1.0 })
+    let names = ["Agent", "Model", "OpenCode", "Tokens", "Cost"]
+    let values = ["build, general", "muse-ember-1.1", "2.6.3", "96k in, 2k out", "$$0.0021"]
+    let xs: [f64; 5] = [60.0, 440.0, 820.0, 1090.0, 1480.0]
+    for i in 0..5 {
+        letters(mut out, fonts, "mono", xs[i], 256.0, 23.0, 0.0, GREY, names[i])
+        if i < 3 || over { letters(mut out, fonts, "bold", xs[i], 296.0, 32.0, 0.0, WHITE, values[i]) }
+    }
+    box(mut out, 60.0, 340.0, 960.0, 690.0, "#130e0e", LINE, 2.0)
+    letters(mut out, fonts, "bold", 90.0, 392.0, 30.0, 0.0, WHITE, "build")
+    letters(mut out, fonts, "mono", 200.0, 392.0, 24.0, 0.0, GREY, if over { "4 tool calls · $$0.0012 · 0:34" } else { "working" })
+    let at = ["0:03", "0:06", "0:06", "0:25", "0:25", "0:31", "0:32", "0:34"]
+    let kinds = ["prompt", "", "subagent", "", "subagent", "write", "read", ""]
+    let texts = ["Use the subagent tool twice…", "Launching the first subagent.", "Sleep and list app", "First subagent finished.", "Count lines in app files", "/app/answer.txt", "/app/answer.txt", "Finished. 305 lines."]
+    for i in 0..8 {
+        let from_ = 0.3 + i.to_f64() * 0.32
+        if t < from_ { break }
+        let y = 458.0 + i.to_f64() * 72.0
+        let e = ease(t, from_, 0.3)
+        out.push("<g opacity=\"${fixed(e, 3)}\" transform=\"translate(${n((1.0 - e) * 60.0)} 0)\">")
+        line(mut out, "M90 ${n(y - 44.0)}H990", LINE, 2.0, 1.0)
+        letters(mut out, fonts, "mono", 90.0, y, 27.0, 0.0, GREY, at[i])
+        let x = 200.0
+        if kinds[i] != "" {
+            letters(mut out, fonts, "bold", x, y, 27.0, 0.0, RED, "▶ ${kinds[i]}")
+            x += width(fonts, "bold", 27.0, 0.0, "▶ ${kinds[i]}  ")
+        }
+        letters(mut out, fonts, "mono", x, y, 27.0, 0.0, WHITE, texts[i])
+        out.push("</g>")
+    }
+    let titles = ["Sleep and list app", "Count lines in app files"]
+    let costs = ["13k in · $$0.0006 · 0:17", "21k in · $$0.0003 · 0:03"]
+    let first = ["sleep 15; ls -1 /app", "find /app -type f …"]
+    let second = ["university_graph.ttl", "wc -l …graph.ttl"]
+    for i in 0..2 {
+        let from_ = 3.1 + i.to_f64() * 0.35
+        if t < from_ { break }
+        let e = ease(t, from_, 0.5)
+        let y = 340.0 + i.to_f64() * 360.0
+        let row = 593.0 + i.to_f64() * 144.0
+        // The branch grows from the call to the session it started.
+        let reach = 1020.0 + 100.0 * e
+        line(mut out, "M940 ${n(row)}H${n(std.num.min(reach, 1070.0))}${if e > 0.5 { "V${n(y + 60.0)}H${n(reach)}" } else { "" }}", RED, 6.0, 1.0)
+        out.push("<g opacity=\"${fixed(e, 3)}\" transform=\"translate(${n((1.0 - e) * 120.0)} 0)\">")
+        box(mut out, 1120.0, y, 740.0, 330.0, "#1a0f0f", RED, 4.0)
+        letters(mut out, fonts, "bold", 1150.0, y + 54.0, 32.0, 0.0, WHITE, "general")
+        letters(mut out, fonts, "mono", 1320.0, y + 54.0, 25.0, 0.0, GREY, titles[i])
+        letters(mut out, fonts, "bold", 1150.0, y + 130.0, 27.0, 0.0, RED, "▶ shell")
+        letters(mut out, fonts, "mono", 1300.0, y + 130.0, 27.0, 0.0, WHITE, first[i])
+        letters(mut out, fonts, "mono", 1300.0, y + 190.0, 27.0, 0.0, GREY, second[i])
+        letters(mut out, fonts, "bold", 1150.0, y + 284.0, 34.0, 0.0, WHITE, costs[i])
+        out.push("</g>")
+    }
+}
+
+/// An example file: pearl hides the same two values in it.
+priv fn config_page(mut out: str, fonts: Fonts, t: f64) {
+    sheet(mut out, fonts, "opencode.json")
+    let lines = [
+        "{", "  \"providers\": {", "    \"litellm\": {", "      \"settings\": {",
+        "        \"baseURL\": \"https://llm.example/v1\",", "        \"apiKey\": \"sk-please-do-not-tweet-this\"", "      }", "    }", "  },",
+        "  \"mcp\": { \"tickets\": { \"headers\": {", "    \"X-Team\": \"hunter2\"", "  } } },", "  \"plugins\": [\"@vasilvestre/opencode-harness\"]", "}",
+    ]
+    for i in 0..lines.len() {
+        let y = 200.0 + i.to_f64() * 61.0
+        letters(mut out, fonts, "mono", 60.0, y, 26.0, 0.0, "#6a5a5a", "${i + 1}")
+        letters(mut out, fonts, "mono", 130.0, y, 38.0, 0.0, WHITE, lines[i])
+    }
+    let rows: [f64; 2] = [5.0, 10.0]
+    let before = ["        \"apiKey\": ", "    \"X-Team\": "]
+    let secret = ["\"sk-please-do-not-tweet-this\"", "\"hunter2\""]
+    for i in 0..2 {
+        let from_ = 0.9 + i.to_f64() * 0.55
+        if t < from_ { break }
+        let e = ease(t, from_, 0.22)
+        let y = 200.0 + rows[i] * 61.0
+        let x = 130.0 + width(fonts, "mono", 38.0, 0.0, before[i])
+        let w = width(fonts, "mono", 38.0, 0.0, secret[i])
+        shape(mut out, "M${n(x - 6.0)} ${n(y - 40.0)}h${n(w + 12.0)}v54h-${n(w + 12.0)}Z", "#0e0a0a", 1.0)
+        let size = 44.0 + (1.0 - e) * 90.0
+        let _ = stamp(mut out, fonts, x - (1.0 - e) * 120.0, y + 2.0 + (1.0 - e) * 30.0, size, 1.0, "HIDDEN")
+    }
+}
+
+priv fn delta_page(mut out: str, fonts: Fonts, run: Run, t: f64) {
+    sheet(mut out, fonts, "muse-039-short")
+    let x0 = 60.0 + stamp(mut out, fonts, 60.0, 196.0, 44.0, ease(t, 0.1, 0.3), run.arms[1]) + 28.0
+    letters(mut out, fonts, "mono", x0, 196.0, 44.0, 0.0, WHITE, "against ${run.arms[0]}")
+    for i in 0..run.bigs.len() {
+        let from_ = 0.3 + i.to_f64() * 0.22
+        if t < from_ { break }
+        let g = run.bigs[i]
+        let x = 60.0 + i.to_f64() * 460.0
+        let v = signed(g.value)
+        let e = ease(t, from_, 0.8)
+        letters(mut out, fonts, "serif", x, 378.0, 170.0, -0.01, if v > 0.0 { RED } else { WHITE }, signed_text(v * e, if g.value.contains("%") { "%" } else { "" }))
+        letters(mut out, fonts, "bold", x, 428.0, 30.0, 0.0, WHITE, g.name)
+        let notes = g.note.split(". ")
+        letters(mut out, fonts, "mono", x, 466.0, 22.0, 0.0, GREY, notes[notes.len() - 1])
+    }
+    let heads = ["agent time", "tokens"]
+    for k in 0..2 { letters(mut out, fonts, "mono", 860.0 + k.to_f64() * 560.0 - width(fonts, "mono", 24.0, 0.0, heads[k]) / 2.0, 528.0, 24.0, 0.0, GREY, heads[k]) }
+    for i in 0..run.bars.len() {
+        let y = 566.0 + i.to_f64() * 49.0
+        letters(mut out, fonts, "mono", 60.0, y + 20.0, 25.0, 0.0, WHITE, run.bars[i].task)
+        let both = [run.bars[i].time.clone(), run.bars[i].tokens.clone()]
+        for k in 0..2 {
+            let mid = 860.0 + k.to_f64() * 560.0
+            let v = signed(both[k])
+            let e = ease(t, 0.9 + i.to_f64() * 0.07 + k.to_f64() * 0.25, 0.6)
+            let w = std.num.min(std.f64.abs(v), 100.0) * 1.7 * e
+            if w > 0.5 { box(mut out, if v < 0.0 { mid - w } else { mid }, y, w, 26.0, if v < 0.0 { WHITE } else { BLOOD }, "", 0.0) }
+            line(mut out, "M${n(mid)} ${n(y - 10.0)}v47", "#8a8080", 2.0, 1.0)
+            if e > 0.3 { letters(mut out, fonts, "mono", mid + 184.0, y + 21.0, 25.0, 0.0, WHITE, both[k]) }
+        }
+    }
+}
+
+// Shots
+
+priv const GRID: f64 = 14.9
+priv const TRIAL: f64 = 20.4
+priv const CONFIG: f64 = 26.6
+priv const DELTA: f64 = 30.2
+priv const AFTER: f64 = 35.4
+
+/// Words over the page, on a shadow that keeps them readable.
+priv fn caption(mut out: str, fonts: Fonts, t: f64, title: str, parts: Vec<str>) {
+    out.push("<defs><linearGradient id=\"dusk\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#050404\"/><stop offset=\".72\" stop-color=\"#050404\" stop-opacity=\".92\"/><stop offset=\"1\" stop-color=\"#050404\" stop-opacity=\"0\"/></linearGradient></defs><rect width=\"1920\" height=\"300\" fill=\"url(#dusk)\"/>")
+    let e = ease(t, 0.1, 0.45)
+    out.push("<g opacity=\"${fixed(e, 3)}\" transform=\"translate(${n((1.0 - e) * -90.0)} 0)\">")
+    letters(mut out, fonts, "serif", 90.0, 138.0, 124.0, 0.005, RED, title)
+    let _ = sentence(mut out, fonts, 94.0, 214.0, 42.0, WHITE, ease(t, 0.5, 0.35), parts)
+    out.push("</g>")
+}
+
+/// The page, the camera and the words at `t`, or nothing outside these shots.
+priv fn shot(fonts: Fonts, run: Run, t: f64) -> Option<(str, Camera, str, f64)> {
+    if t < GRID || t >= AFTER { return .None }
+    let page = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1920 1080\">"
+    let words = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1920 1080\">"
+    let camera = Camera { x: 960.0, y: 400.0, far: 2200.0, yaw: 0.0, pitch: 0.0, roll: 0.0 }
+    let from_ = GRID
+    let to = TRIAL
+    if t < TRIAL {
+        let s = t - GRID
+        grid_page(mut page, fonts, run, s)
+        camera = between(Camera { x: 1000.0, y: 330.0, far: 900.0, yaw: 0.62, pitch: 0.30, roll: 0.10 }, Camera { x: 960.0, y: 405.0, far: 2230.0, yaw: -0.16, pitch: 0.10, roll: -0.015 }, glide(s, -0.6, 4.6))
+        caption(mut words, fonts, s, "WATCH THE RUN", ["every arm, every sample,", "[AS IT HAPPENS]"])
+    } else if t < CONFIG {
+        from_ = TRIAL
+        to = CONFIG
+        let s = t - TRIAL
+        trial_page(mut page, fonts, s)
+        let start = Camera { x: 420.0, y: 470.0, far: 1080.0, yaw: -0.42, pitch: 0.20, roll: -0.05 }
+        let middle = Camera { x: 640.0, y: 560.0, far: 1350.0, yaw: -0.24, pitch: 0.12, roll: -0.02 }
+        camera = if s < 2.7 { between(start, middle, glide(s, -0.8, 3.5)) } else { between(middle, Camera { x: 985.0, y: 405.0, far: 2230.0, yaw: 0.16, pitch: 0.08, roll: 0.012 }, glide(s, 2.7, 1.7)) }
+        caption(mut words, fonts, s, "READ EVERY STEP", if s < 3.1 { ["the agent's log,", "[LIVE]"] } else { ["and what its", "[SUB-AGENTS]", "did, with their cost."] })
+    } else if t < DELTA {
+        from_ = CONFIG
+        to = DELTA
+        let s = t - CONFIG
+        config_page(mut page, fonts, s)
+        camera = between(Camera { x: 620.0, y: 480.0, far: 1500.0, yaw: 0.40, pitch: 0.22, roll: 0.05 }, Camera { x: 700.0, y: 420.0, far: 1720.0, yaw: 0.12, pitch: 0.08, roll: 0.01 }, glide(s, -0.5, 3.6))
+        caption(mut words, fonts, s, "SEE THE CONFIG", ["what the agent ran with,", "[MINUS THE SECRETS]"])
+    } else {
+        from_ = DELTA
+        to = AFTER
+        let s = t - DELTA
+        delta_page(mut page, fonts, run, s)
+        camera = between(Camera { x: 700.0, y: 300.0, far: 1250.0, yaw: -0.36, pitch: -0.10, roll: -0.04 }, Camera { x: 960.0, y: 405.0, far: 2200.0, yaw: 0.10, pitch: 0.07, roll: 0.008 }, glide(s, 0.3, 2.6))
+        caption(mut words, fonts, s, "COMPARE THE ARMS", ["task by task,", "[AND IT SAYS WHEN IT IS LUCK]"])
+    }
+    page.push("</svg>")
+    flood(mut words, t, GRID)
+    words.push("</svg>")
+    let light = clamp01((t - from_) / 0.14) * (if to == AFTER { 1.0 } else { clamp01((to - t) / 0.14) })
+    .Some((page, camera, words, light))
+}
+
+test "signs survive the trip" {
+    assert signed("−17%") == -17.0 && signed("+356%") == 356.0
+    assert signed_text(-17.0, "%") == "−17%" && signed_text(0.2, "") == "0"
+}

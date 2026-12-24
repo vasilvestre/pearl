@@ -103,6 +103,21 @@ pub fn sessions_from_db(path: str) -> Vec<Session> needs { std.sys.Fs } fails { 
     out
 }
 
+/// Tokens and dollars of a whole trial, sub-agents included. Harbor's result files only count
+/// the main session, which makes an arm that delegates look cheap.
+pub fn spent(path: str) -> (u64, f64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db: bsqlite.Database = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    let rows: bsqlite.RowSet = db.query("SELECT tokens_input, tokens_cache_read, tokens_cache_write, tokens_output, tokens_reasoning, cost FROM session_v2")?
+    let tokens = 0u64
+    let cost: f64 = 0.0
+    for r in rows.rows {
+        for i in 0u64..5 { tokens += whole(r, i).to_u64() }
+        cost += match r.vals[5] { .Real(f) => f, .Int(n) => n.to_f64(), _ => 0.0 }
+    }
+    (tokens, cost)
+}
+
 /// The main session as the event stream tells it.
 pub fn session_from_events(log: str, prompt: str) -> Session {
     let e = read_events(log)

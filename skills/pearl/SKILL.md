@@ -100,7 +100,7 @@ To explain a failure, read `pearl.why`, then the tests, then the end of the tran
 ## Pitfalls
 
 - One sample proves little. Use five or more before you say an arm is better, and give the counts, not only a percentage.
-- `status` leaves out sub-agent tokens. The trial page counts them. Compare arms with sub-agents there.
+- `status` leaves out sub-agent tokens. `pearl view` counts them. Compare arms with sub-agents there: the run page puts each arm against `bare`, or against the first one.
 - Scores exclude `provider` and `infra`. If an arm has many, say so.
 - "has N versions": keep in Harbor's cache only the task version you mean to run.
 - The first run of a task builds its image, about two minutes. Later runs reuse it.

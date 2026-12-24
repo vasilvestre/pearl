@@ -82,11 +82,13 @@ What cost time here:
 ## The video
 
 ```bash
-video/render.sh video/pearl.mp4      # about 40 seconds, needs ffmpeg
+video/render.sh video/pearl.mp4      # about 90 seconds, needs ffmpeg
 ```
 
-`video/src/film.blood` writes raw frames, four processes draw a quarter each, ffmpeg encodes.
-The numbers come from `bench/overhead.jsonl`, except the 181 seconds of the second scene: the median of 87 real trials.
+`video/src/film.blood` writes raw frames, six processes draw a part each, ffmpeg encodes.
+`video/src/shots.blood` films the pages of `pearl view`: each page is drawn flat, then seen by a camera in perspective.
+The run and its deltas come from `video/run.tsv`, copied from the page of a finished run. The trial with two sub-agents is real too; the `opencode.json` is an example.
+The timings come from `bench/overhead.jsonl`, except the 181 seconds of the second scene: the median of 87 real trials.
 When the length changes, change `total` and `step` in `render.sh` too.
 
 Letters are outlines, because Blood's `svg` package draws no text. New characters or fonts:
