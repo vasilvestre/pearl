@@ -100,12 +100,7 @@ pub fn prepare(job: Job, task: Task, scratch: str) -> str needs { std.sys.Proces
 
 /// A trial's Compose project. The whole path counts: two runs at once have folders of the same
 /// name, and with the same project each would remove the other's container.
-@overflow(wrap)
-pub fn project(dir: str) -> str {
-    let h: u64 = 14695981039346656037
-    for i in 0..dir.len() { h = (h ^ dir.byte(i).to_u64()) * 1099511628211 }
-    "pearl-$h"
-}
+pub fn project(dir: str) -> str { "pearl-${hash(std.bytes.of_str(dir))}" }
 
 pub struct Result { outcome: Outcome, why: str, seconds: u64, events: Events }
 
@@ -120,7 +115,7 @@ pub fn run_trial(job: Job, task: Task, image: str, dir: str, prompt: Option<str>
     std.sys.write_text("$home/opencode.json", job.config)?
     for s in job.skills {
         std.sys.Fs.make_dir_all("$home/skills")?
-        let _ = sh(["cp", "-R", "$s/.", "$home/skills/"], 60)
+        if sh(["cp", "-R", "$s/.", "$home/skills/"], 60).code != 0 { fail std.sys.IoError { kind: .NotFound, path: s.clone() } }
     }
     let instruction = if prompt is .Some(p) { p.clone() } else { std.text.from_utf8_lossy(std.sys.Fs.read("${task.dir}/instruction.md")?) }
     std.sys.write_text("$dir/agent/instruction.md", instruction)?

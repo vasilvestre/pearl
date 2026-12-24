@@ -96,12 +96,41 @@ pearl view
 `check` prepares the image of the first task, about two minutes, and asks the model one question.
 Pass several jobs to compare arms: `pearl run bare.json harness.json --name compare`.
 
+## Compare arms from one file
+
+A suite describes every arm by what sets it apart from a shared job, the `base`:
+
+```json
+{
+  "base": { "agents": [{ "name": "opencode-v2", "model_name": "my-provider/my-model", "kwargs": { "version": "2.6.3" } }] },
+  "arms": {
+    "bare": {},
+    "harness": { "agents": [{ "skills": ["./skills"], "kwargs": { "opencode_config": { "plugins": ["my-plugin"] } } }] }
+  },
+  "tasks": {
+    "short": ["terminal-bench/sparql-university", "terminal-bench/write-compressor"],
+    "one": ["terminal-bench/sparql-university"]
+  },
+  "samples": 5,
+  "slots": 4
+}
+```
+
+```bash
+pearl run bench.json --tasks short --arms bare,harness --name first
+```
+
+- Objects merge key by key. A list replaces the list, except `agents`, whose single entry merges. `null` removes a setting.
+- `base` is a job without its tasks. The key of an arm is its name.
+- `--tasks` takes the name of a list, or task names. You can leave it out when there is one list.
+- `samples` and `slots` are defaults: the options win.
+
 ## Commands
 
 | Command | |
 | --- | --- |
-| `pearl check JOB.json...` | Ask each arm's model one question, run no trial |
-| `pearl run JOB.json...` | Run the trials. The same command again resumes the run |
+| `pearl check FILE.json...` | Ask each arm's model one question, run no trial |
+| `pearl run FILE.json...` | Run the trials. The same command again resumes the run |
 | `pearl status RUN_DIR` | One line per arm, finished or not |
 | `pearl debug DIR` | A run or one trial as short text, made for an agent |
 | `pearl view [DIR] [--port N]` | The runs under `DIR` as pages. Defaults: `jobs`, port 8791 |
@@ -111,14 +140,21 @@ Pass several jobs to compare arms: `pearl run bare.json harness.json --name comp
 | Option | Default | |
 | --- | --- | --- |
 | `--name` | `run` | Folder of the run |
-| `--samples` | 1 | Trials per task and arm |
-| `--slots` | 4 | Trials at the same time |
-| `--tasks a,b` | all | Only these tasks, by short name |
+| `--samples` | the suite's, else 1 | Trials per task and arm |
+| `--slots` | the suite's, else 4 | Trials at the same time |
+| `--tasks a,b` | all | Only these tasks, by short name, or a list of the suite |
+| `--arms a,b` | all | Only these arms |
+| `--model provider/model` | the job's | The model of every arm |
 | `--out` | the job's `jobs_dir`, else `jobs` | Where runs go |
 
 A trial lands in `<out>/<name>/<arm>-s<sample>/<task>__1/`.
 The arm is the job's `BENCH_ARM`, or its `job_name`.
 Paths inside a job are relative to the folder you run pearl from.
+
+`run.json`, in the run's folder, says what ran: for each arm the model, the OpenCode version, the ID of every image,
+and a hash of the configuration, the environment, the skills, the mounts and the compose files.
+pearl refuses to resume a run when one of them changed, and names it. More samples, tasks or arms are fine.
+The content of a folder mounted with `"type": "bind"` is not checked.
 
 ## See what the agent did
 

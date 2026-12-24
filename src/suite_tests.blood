@@ -1,0 +1,42 @@
+namespace pearl
+
+priv const SUITE: str = r#"{"base":{"agents":[{"name":"opencode-v2","model_name":"p/m","kwargs":{"version":"2.6.3","opencode_config":{"a":1,"plugins":["x"]}},"env":{"K":"1"}}],"environment":{"mounts":[{"type":"bind"}]}},"arms":{"bare":{},"rich":{"agents":[{"skills":["./s"],"kwargs":{"opencode_config":{"plugins":["y","z"]}}}],"environment":{"mounts":[]}}},"tasks":{"short":["o/a","o/b"],"full":["o/a","o/b","o/c"]},"samples":5}"#
+
+priv fn suite(source: str, tasks: Vec<str>, model: str) -> Suite fails { Bad } { parse_suite(json(source), tasks, model)? }
+priv fn refused(source: str, tasks: Vec<str>) -> str { try { let _ = suite(source, tasks, "")?; "" } catch { Bad { why } => why } }
+
+test "an arm is its difference from the base" {
+    let s = suite(SUITE, ["short"], "")?
+    assert s.jobs.len() == 2 && s.jobs[0].arm == "bare" && s.jobs[1].arm == "rich"
+    assert s.jobs[0].config == r#"{"a":1,"plugins":["x"]}"# && s.jobs[0].volumes.len() == 1 && s.jobs[0].skills.len() == 0
+    assert s.jobs[1].config == r#"{"a":1,"plugins":["y","z"]}"# && s.jobs[1].volumes.len() == 0 && s.jobs[1].skills[0] == "./s"
+    assert s.jobs[1].version == "2.6.3" && s.jobs[1].env[0] == "K=1"
+    assert (s.samples ?? 0) == 5 && s.slots is .None
+}
+
+test "--tasks takes a list or task names, --model every arm" {
+    assert suite(SUITE, ["full"], "")?.jobs[1].tasks.len() == 3
+    assert suite(SUITE, ["c"], "")?.jobs[0].tasks[0] == "o/c"
+    for j in suite(SUITE, ["short"], "q/n")?.jobs { assert j.model == "q/n" && j.agent.contains("q/n") }
+    assert refused(SUITE, []).contains("short, full")
+    assert refused(SUITE, ["nope"]).contains("nope")
+}
+
+test "a suite is refused like a job" {
+    assert refused(SUITE.replace("\"samples\"", "\"sample\""), ["short"]).contains("sample")
+    assert refused(SUITE.replace("\"skills\"", "\"skill\""), ["short"]).contains("arm rich: the agent sets \"skill\"")
+    assert refused(SUITE.replace(":5}", ":0}"), ["short"]).contains("samples")
+    assert refused(SUITE.replace("\"K\":\"1\"", "\"BENCH_ARM\":\"z\""), ["short"]).contains("BENCH_ARM")
+    assert refused(SUITE.replace("{\"base\":{", "{\"base\":{\"datasets\":[{\"task_names\":[\"o/a\"]}],"), ["short"]).contains("not in a dataset")
+}
+
+test "a resumed run notices what changed, not what was added" {
+    let old = json(r#"{"model":"a","skills":"1","images":{"i":"x"},"tasks":{"t":"1"}}"#)
+    assert changes(old, old).len() == 0
+    assert changes(old, json(r#"{"model":"a","tasks":{"u":"9"},"new":"2"}"#)).len() == 0
+    assert std.text.join(changes(old, json(r#"{"model":"b","skills":"2","images":{"i":"y"}}"#)), "; ") == "model (a, now b); skills; image of i"
+}
+
+test "the arm names in use still name folders" {
+    assert safe("harness-awf-0.3.9") && safe("bare") && !safe("a/b") && !safe("..") && !safe("")
+}

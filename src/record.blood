@@ -1,0 +1,86 @@
+/// run.json: what a run is made of. A run resumes only when that is still the same, so an arm
+/// never holds results of two models or two configurations.
+namespace pearl
+
+/// Tells a change, and nothing more: not a cryptographic hash.
+@overflow(wrap)
+pub fn hash(b: [u8]) -> str {
+    let h: u64 = 14695981039346656037
+    for i in 0..b.len() { h = (h ^ b[i].to_u64()) * 1099511628211 }
+    "$h"
+}
+
+priv fn hash_all(parts: Vec<str>) -> str { hash(std.bytes.of_str(list(parts.map({ p => q(p) })))) }
+
+/// Names and contents of a folder. A link counts by its name only: `cp -R` copies it as a link.
+pub fn hash_dir(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parts: Vec<str> = []
+    for e in std.sys.Fs.list(dir)? {
+        let path = "$dir/${e.name}"
+        parts.push(e.name.clone())
+        parts.push(if e.kind is .Dir { hash_dir(path)? } else if e.kind is .File { hash(std.sys.Fs.read(path)?) } else { "link" })
+    }
+    hash_all(parts)
+}
+
+/// The ID of an image, pulled when it is not here yet.
+priv fn image_id(image: str) -> str needs { std.sys.Process } fails { Bad } {
+    let look: Vec<str> = ["docker", "image", "inspect", "-f", "{{.Id}}", image.clone()]
+    let r = sh(look, 60)
+    if r.code != 0 {
+        let _ = sh(["docker", "pull", "-q", image.clone()], 1800)
+        r = sh(look, 60)
+    }
+    if r.code != 0 { fail Bad { why: "no image $image: ${tail(r.out, 300)}" } }
+    r.out.trim()
+}
+
+/// An arm as run.json keeps it, tasks aside. Values that could be private are only hashed.
+pub fn arm_record(job: Job) -> str needs { std.sys.Fs, std.sys.Process } fails { Bad, std.sys.IoError } {
+    let skills: Vec<str> = []
+    for s in job.skills { skills.push(hash_dir(s)?) }
+    let compose: Vec<str> = []
+    for f in job.compose { compose.push(hash(std.sys.Fs.read(f)?)) }
+    let images: Vec<str> = []
+    for v in job.volumes {
+        let m = json(v)
+        let source = text(m, "source")
+        if text(m, "type") == "image" && !images.contains(source) { images.push(source.clone()); images.push(q(image_id(source)?)) }
+    }
+    obj([
+        "model", q(job.model), "opencode", q(job.version), "configuration", q(hash_all([job.config.clone()])),
+        "environment", q(hash_all(job.env)), "skills", q(hash_all(skills)), "mounts", q(hash_all(job.volumes)),
+        "compose files", q(hash_all(compose)), "images", obj(images),
+    ])
+}
+
+/// What differs between two records of an arm. Only what both hold counts: a run may gain tasks.
+pub fn changes(old: std.json.Value, new: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if new is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let before = child(old, keys[i])
+            if before.is_null() || before == values[i] { continue }
+            if values[i].is_object() {
+                for c in changes(before, values[i]) { out.push("image of $c") }
+            } else if keys[i] == "model" || keys[i] == "opencode" {
+                out.push("${keys[i]} (${before.as_str() ?? ""}, now ${values[i].as_str() ?? ""})")
+            } else { out.push(keys[i].clone()) }
+        }
+    }
+    out
+}
+
+/// Refuses to go on when `new`, a part of an arm's record, contradicts run.json.
+priv fn same_arm(record: std.json.Value, arm: str, new: str) -> () fails { Bad } {
+    let found = changes(field(record, ["arms", arm.clone()]), json(new))
+    if found.len() > 0 {
+        fail Bad { why: "$arm changed since this run started: ${std.text.join(found, ", ")}. Results would mix; give another --name, or undo the change" }
+    }
+}
+
+/// Written beside, then renamed: an interrupted write must not lose the record.
+priv fn write_record(root: str, record: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text("$root/.run.json", "$record\n")?
+    std.sys.Fs.rename("$root/.run.json", "$root/run.json")?
+}

@@ -4,8 +4,9 @@ namespace pearl
 priv const VERSION: str = "0.1.0"
 
 priv const USAGE: str = """
-pearl run JOB.json... [--name NAME] [--samples N] [--slots N] [--tasks a,b] [--out DIR]
-pearl check JOB.json...   ask each arm's model one question, run nothing
+pearl run FILE.json... [--name NAME] [--samples N] [--slots N] [--tasks a,b] [--arms a,b] [--model M] [--out DIR]
+                          the files are one job per arm, or one suite
+pearl check FILE.json...  ask each arm's model one question, run nothing
 pearl status RUN_DIR      read the results of a run, finished or not
 pearl debug DIR [--steps | --step S.N | --config]   a run or a trial as text, for an agent
 pearl view [DIR] [--port N]   the runs under DIR (jobs) as pages on 127.0.0.1:8791
@@ -120,8 +121,11 @@ priv fn run(args: Vec<str>, home: str, only_check: bool) -> u8
     fails { Bad, std.sys.IoError, std.Malformed, std.Overflow }
 {
     let jobs: Vec<Job> = []
-    let samples = 1u64
-    let slots = 4u64
+    let files: Vec<str> = []
+    let samples: Option<u64> = .None
+    let slots: Option<u64> = .None
+    let model = ""
+    let arms: Vec<str> = []
     let name = "run"
     let out = ""
     let wanted: Vec<str> = []
@@ -131,20 +135,52 @@ priv fn run(args: Vec<str>, home: str, only_check: bool) -> u8
         if a.starts_with("--") {
             if i + 1 >= args.len() { fail Bad { why: "$a needs a value" } }
             let v = args[i + 1].clone()
-            if a == "--samples" { samples = std.num.parse_u64(v)? }
-            else if a == "--slots" { slots = std.num.max(std.num.parse_u64(v)?, 1) }
+            if a == "--samples" { samples = .Some(std.num.parse_u64(v)?) }
+            else if a == "--slots" { slots = .Some(std.num.max(std.num.parse_u64(v)?, 1)) }
             else if a == "--name" { name = v.clone() }
             else if a == "--out" { out = v.clone() }
             else if a == "--tasks" { wanted = v.split(",") }
+            else if a == "--arms" { arms = v.split(",") }
+            else if a == "--model" { model = v.clone() }
             else { fail Bad { why: "unknown option $a" } }
             i += 2
         } else {
-            jobs.push(parse_job(std.sys.Fs.read_text(a)?)?)
+            files.push(a)
             i += 1
         }
     }
-    if jobs.len() == 0 { fail Bad { why: "name at least one job file" } }
+    if files.len() == 0 { fail Bad { why: "name at least one job file, or a suite" } }
+    for f in files {
+        let source = std.sys.Fs.read_text(f)?
+        let v = try { std.json.Value.parse(source)? } catch { std.json.Bad { at, .. } => fail Bad { why: "$f is not JSON, at byte $at" } }
+        if is_suite(v) {
+            if files.len() > 1 { fail Bad { why: "$f is a suite, and a suite runs alone" } }
+            let suite = parse_suite(v, wanted, model)?
+            if samples is .None { samples = suite.samples }
+            if slots is .None { slots = suite.slots }
+            jobs = suite.jobs
+        } else {
+            let job = job_from(with_model(v, model))?
+            if wanted.len() > 0 { job.tasks = job.tasks.filter({ t => wanted.contains(leaf(t)) }) }
+            if job.tasks.len() == 0 { fail Bad { why: "no task of ${job.arm} matches --tasks" } }
+            jobs.push(job)
+        }
+    }
+    let samples = samples ?? 1
+    let slots = slots ?? 4
+    let known: Vec<str> = []
     for job in jobs {
+        // The arm names its folders.
+        if !safe(job.arm) { fail Bad { why: "\"${job.arm}\" cannot name an arm" } }
+        if known.contains(job.arm) { fail Bad { why: "two jobs are named ${job.arm}, and their results would mix" } }
+        known.push(job.arm.clone())
+    }
+    for a in arms { if !known.contains(a) { fail Bad { why: "no arm named $a; there is ${std.text.join(known, ", ")}" } } }
+    if arms.len() > 0 { jobs = jobs.filter({ j => arms.contains(j.arm) }) }
+    for job in jobs {
+        for s in job.skills {
+            let _ = std.sys.Fs.list(s) catch { std.sys.IoError { .. } => fail Bad { why: "${job.arm}: no skills folder $s" } }
+        }
         for key in job.secrets { if std.sys.Env.var(key) is .None { fail Bad { why: "$key is not set" } } }
     }
     if out == "" { out = jobs[0].dir.clone() }
@@ -153,17 +189,36 @@ priv fn run(args: Vec<str>, home: str, only_check: bool) -> u8
     let root = std.sys.Fs.resolve("$out/$name")?
     let owner = sh(["id", "-u"], 10).out.trim().clone()
 
+    let record = json(read("$root/run.json"))
+    if !only_check && record.is_null() && rows(root)?.len() > 0 {
+        fail Bad { why: "$root has trials but no run.json, so nothing says what they ran; give another --name" }
+    }
+    let records: Vec<str> = []
+    for job in jobs {
+        if only_check { break }
+        let r = arm_record(job)?
+        same_arm(record, job.arm, r)?
+        records.push(job.arm.clone())
+        records.push(r)
+    }
+
     // Everything that can be wrong is found here, before the first paid request.
     let trials: Vec<Trial> = []
     let skipped = 0u64
     for j in 0..jobs.len() {
         let probed = false
+        let ids: Vec<str> = []
         for full in jobs[j].tasks {
-            if wanted.len() > 0 && !wanted.contains(leaf(full)) { continue }
             let task = find_task(home, full)?
             let scratch = "$root/.setup/${jobs[j].arm}"
             std.sys.Fs.make_dir_all(scratch)?
             let image = prepare(jobs[j], task, scratch)?
+            if !only_check {
+                let id = q(image_id(image)?)
+                same_arm(record, jobs[j].arm, obj(["tasks", obj([task.name.clone(), id.clone()])]))?
+                ids.push(task.name.clone())
+                ids.push(id)
+            }
             if !probed {
                 probed = true
                 // A new folder each time: an interrupted probe leaves files only root can delete.
@@ -181,9 +236,13 @@ priv fn run(args: Vec<str>, home: str, only_check: bool) -> u8
                 trials.push(Trial { job: j, task: task.clone(), image: image.clone(), dir })
             }
         }
-        if !probed { fail Bad { why: "no task of ${jobs[j].arm} matches --tasks" } }
+        if !only_check { records[j * 2 + 1] = merged(json(records[j * 2 + 1]), json(obj(["tasks", obj(ids)]))) }
     }
     if only_check { return 0 }
+    // What an earlier command added stays: this one may cover fewer arms or tasks.
+    let started = if text(record, "started_at") == "" { now() } else { text(record, "started_at") }
+    let ran = merged(json(obj(["arms", field(record, ["arms"]).encode()])), json(obj(["pearl", q(VERSION), "started_at", q(started), "finished_at", "null", "samples", "$samples", "arms", obj(records)])))
+    write_record(root, ran)?
     // Arms side by side: the same sample and task start close together, so a slow hour at the
     // provider falls on all of them.
     trials.sort_by { (a: Trial, b: Trial) -> std.Ordering => order_key(a).cmp(order_key(b)) }
@@ -215,6 +274,7 @@ priv fn run(args: Vec<str>, home: str, only_check: bool) -> u8
         say("stopped: the provider failed $GIVE_UP times in a row. The same command resumes the run.")
         return 1
     }
+    write_record(root, merged(json(ran), json(obj(["finished_at", q(now())]))))?
     0
 }
 

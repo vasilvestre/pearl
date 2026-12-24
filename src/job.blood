@@ -105,6 +105,10 @@ pub fn parse_job(source: str) -> Job fails { Bad } {
     let v = try { std.json.Value.parse(source)? } catch {
         std.json.Bad { at, .. } => fail Bad { why: "not JSON, at byte $at" },
     }
+    job_from(v)?
+}
+
+pub fn job_from(v: std.json.Value) -> Job fails { Bad } {
     only(v, "the job", ["schema_version", "job_name", "jobs_dir", "n_samples", "n_concurrent_trials", "quiet", "retry", "datasets", "agents", "environment"])?
     let agents = child(v, "agents")
     let .Some(agent) = agents.at_view(0) else { fail Bad { why: "the job has no agent" } }

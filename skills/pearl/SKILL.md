@@ -17,7 +17,7 @@ It runs one agent, `opencode-v2`. For another agent use `harbor run`.
 
 ## Write a job
 
-One file per arm. Two arms should differ by one thing only.
+One file per arm, or one [suite](#write-a-suite) for all of them. Two arms should differ by one thing only.
 
 ```json
 {
@@ -53,6 +53,33 @@ One file per arm. Two arms should differ by one thing only.
 - `kwargs.disable_web_search: true` stops the agent from looking the task up.
 - pearl refuses a setting it does not know. Remove it, or use Harbor: do not work around the refusal.
 
+## Write a suite
+
+Prefer it to several jobs that repeat each other. An arm is its difference from `base`:
+
+```json
+{
+  "base": { "agents": [{ "name": "opencode-v2", "model_name": "my-provider/my-model", "kwargs": { "version": "2.6.3" } }] },
+  "arms": {
+    "bare": {},
+    "harness": { "agents": [{ "skills": ["./skills"], "kwargs": { "opencode_config": { "plugins": ["my-plugin"] } } }] }
+  },
+  "tasks": {
+    "short": ["terminal-bench/sparql-university", "terminal-bench/write-compressor"],
+    "one": ["terminal-bench/sparql-university"]
+  },
+  "samples": 5,
+  "slots": 4
+}
+```
+
+```bash
+pearl run bench.json --tasks short --arms bare,harness --name first
+```
+
+Objects merge, a list replaces the list, the single entry of `agents` merges, `null` removes a setting.
+`base` has no `task_names`. `--model provider/model` sets the model of every arm.
+
 ## Run
 
 ```bash
@@ -63,10 +90,11 @@ pearl run bare.json harness.json --name compare --samples 5 --slots 4
 Always `check` first. It prepares one image per arm and asks each model one question, so a bad key or a retired model costs one request.
 A run calls a paid model for every trial. Trials are tasks x samples x arms: tell the user the number before you start a large run.
 
-Options: `--name` (default `run`), `--samples` (1), `--slots` (4), `--tasks a,b` (short names), `--out` (the job's `jobs_dir`, else `jobs`).
+Options: `--name` (default `run`), `--samples` (1), `--slots` (4), `--tasks a,b` (short names, or a list of the suite), `--arms a,b`, `--model`, `--out` (the job's `jobs_dir`, else `jobs`).
 
 A run takes minutes to hours. Start it in the background.
 The same command resumes it: finished trials are kept, `provider` and `infra` ones run again.
+If the job, a skill or an image changed since, pearl refuses and names it: use another `--name`, never edit `run.json`.
 It stops by itself after six provider failures in a row.
 
 ## Read the results

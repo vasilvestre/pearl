@@ -9,6 +9,8 @@ Read this before you change it. Contribution rules are in [CONTRIBUTING.md](CONT
 | --- | --- |
 | `src/pearl.blood` | Command line, queue of trials, retries, `status` |
 | `src/job.blood` | Reads a Harbor job and a task's `task.toml`, refuses what it cannot honour |
+| `src/suite.blood` | A suite: lays each arm on the base, gives jobs |
+| `src/record.blood` | `run.json`: what ran, and why a run may not resume |
 | `src/trial.blood` | One trial: prepared image, container, agent, tests, `result.json` |
 | `src/verdict.blood` | Why a trial ended the way it did. Pure, no files |
 | `src/session.blood` | The transcript, from OpenCode's database or its event stream; hides secrets |

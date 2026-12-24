@@ -1,0 +1,105 @@
+/// A suite: one file that describes several arms by what sets each apart from a shared job.
+namespace pearl
+
+pub struct Suite { jobs: Vec<Job>, samples: Option<u64>, slots: Option<u64> }
+
+/// `over` laid on `base`: objects merge key by key, anything else replaces.
+priv fn merged(base: std.json.Value, over: std.json.Value) -> str {
+    if !base.is_object() || !over.is_object() { return over.encode() }
+    let parts: Vec<str> = []
+    if base is .Object { keys, values } {
+        for i in 0..keys.len() {
+            parts.push(keys[i].clone())
+            parts.push(if over.get_view(keys[i]) is .Some(o) { merged(values[i], o) } else { values[i].encode() })
+        }
+    }
+    if over is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if base.get_view(keys[i]) is .Some(_) { continue }
+            parts.push(keys[i].clone())
+            parts.push(values[i].encode())
+        }
+    }
+    obj(parts)
+}
+
+/// Like `merged`, for whole jobs: the single entry of `agents` merges instead of being replaced.
+pub fn lay(base: std.json.Value, over: std.json.Value) -> std.json.Value {
+    let out = json(merged(base, over))
+    let a = child(base, "agents")
+    let b = child(over, "agents")
+    if !a.is_array() || !b.is_array() || a.len() != 1 || b.len() != 1 { return out }
+    let agent = merged(a.at(0) ?? .Null, b.at(0) ?? .Null)
+    json(merged(out, json(obj(["agents", list([agent])]))))
+}
+
+pub fn with_model(job: std.json.Value, model: str) -> std.json.Value {
+    if model == "" { job.clone() } else { lay(job, json(obj(["agents", list([obj(["model_name", q(model)])])]))) }
+}
+
+pub fn is_suite(v: std.json.Value) -> bool { !child(v, "base").is_null() || !child(v, "arms").is_null() }
+
+priv fn quantity(v: std.json.Value, key: str) -> Option<u64> fails { Bad } {
+    let n = child(v, key)
+    if n.is_null() { return .None }
+    if n.as_u64() is .Some(x) { if x > 0 { return .Some(x) } }
+    fail Bad { why: "the suite's $key must be a whole number above 0" }
+}
+
+/// The tasks `wanted` names: a list of the suite, or tasks by short or full name.
+priv fn choose(lists: std.json.Value, wanted: Vec<str>) -> Vec<str> fails { Bad } {
+    let names: Vec<str> = []
+    let every: Vec<str> = []
+    if lists is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let tasks = strings(values[i])
+            if !values[i].is_array() || tasks.len() == 0 || tasks.len() != values[i].len() { fail Bad { why: "the suite's tasks.${keys[i]} must be a list of task names" } }
+            names.push(keys[i].clone())
+            for t in tasks { if !every.contains(t) { every.push(t.clone()) } }
+        }
+    }
+    if names.len() == 0 { fail Bad { why: "the suite has no list of tasks" } }
+    if wanted.len() == 0 {
+        if names.len() == 1 { return every }
+        fail Bad { why: "the suite has several lists of tasks; choose with --tasks: ${std.text.join(names, ", ")}" }
+    }
+    let out: Vec<str> = []
+    for w in wanted {
+        let found = if names.contains(w) { strings(child(lists, w)) } else { every.filter({ t => t == w || leaf(t) == w }) }
+        if found.len() == 0 { fail Bad { why: "the suite has no task or list named $w" } }
+        for t in found { if !out.contains(t) { out.push(t.clone()) } }
+    }
+    out
+}
+
+pub fn parse_suite(v: std.json.Value, wanted: Vec<str>, model: str) -> Suite fails { Bad } {
+    only(v, "the suite", ["base", "arms", "tasks", "samples", "slots"])?
+    let base = child(v, "base")
+    if !base.is_object() { fail Bad { why: "the suite needs a base, the job its arms share" } }
+    let tasks: Vec<str> = []
+    for t in choose(child(v, "tasks"), wanted)? { tasks.push(q(t)) }
+    let jobs: Vec<Job> = []
+    if child(v, "arms") is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let arm = keys[i]
+            if !values[i].is_object() { fail Bad { why: "arm $arm must be an object, {} when it is the base itself" } }
+            let job = lay(base, values[i])
+            let sets = child(job, "datasets")
+            for d in 0..sets.len() {
+                if sets.at_view(d) is .Some(x) {
+                    only(x, "arm $arm: the dataset", ["name", "ref", "version"]) catch { Bad { why } => fail Bad { why: if why.contains("task_names") { "arm $arm: a suite names its tasks in \"tasks\", not in a dataset" } else { why } } }
+                }
+            }
+            job = lay(job, json(obj(["datasets", list([obj(["task_names", list(tasks)])])])))
+            let parsed = job_from(with_model(job, model)) catch { Bad { why } => fail Bad { why: "arm $arm: $why" } }
+            if field(job, ["agents"]).at_view(0) is .Some(agent) {
+                let named = field(agent, ["env", "BENCH_ARM"]).as_str() ?? arm.clone()
+                if named != arm { fail Bad { why: "arm $arm sets BENCH_ARM to $named; in a suite the key names the arm" } }
+            }
+            parsed.arm = arm.clone()
+            jobs.push(parsed)
+        }
+    }
+    if jobs.len() == 0 { fail Bad { why: "the suite has no arm" } }
+    Suite { jobs, samples: quantity(v, "samples")?, slots: quantity(v, "slots")? }
+}
