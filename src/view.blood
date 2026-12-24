@@ -2,7 +2,7 @@
 namespace pearl
 
 /// One trial of a run, Harbor's or pearl's.
-pub struct Row { arm: str, sample: str, task: str, job: str, trial: str, outcome: str, why: str, seconds: u64, tokens: u64, last: i64, cost: f64 = 0.0, tools: u64 = 0, rate: f64 = 0.0 }
+pub struct Row { arm: str, sample: str, task: str, job: str, trial: str, outcome: str, why: str, seconds: u64, tokens: u64, last: i64, cost: f64 = 0.0, tools: u64 = 0, rate: f64 = 0.0, start: i64 = 0, end: i64 = 0 }
 
 /// A trial nothing wrote to for this long was interrupted. The longest command an agent may run
 /// without a word is shorter.
@@ -34,14 +34,53 @@ pub fn rows(run: str) -> Vec<Row> needs { std.sys.Fs, std.sys.Clock } fails { st
             let dir = "$run/${j.name}/${t.name}"
             let r = json(read("$dir/result.json"))
             let (outcome, why) = ended_how(dir, r)
+            let last = last_write(dir)
+            // The result comes last, so a trial in progress starts with its configuration.
+            let start = instant(r, "started_at") ?? modified("$dir/config.json")
+            let end = instant(r, "finished_at") ?? (if outcome == "running" { std.sys.Clock.wall().ns } else { last })
             out.push(Row {
                 arm: arm.clone(), sample: sample.clone(), task: t.name.split("__")[0].clone(), job: j.name.clone(), trial: t.name.clone(),
-                outcome, why, seconds: agent_seconds(r), last: last_write(dir),
+                outcome, why, seconds: agent_seconds(r), last, start, end,
                 tokens: (field(r, ["agent_result", "n_input_tokens"]).as_u64() ?? 0) + (field(r, ["agent_result", "n_output_tokens"]).as_u64() ?? 0),
             })
         }
     }
     out
+}
+
+priv fn instant(r: std.json.Value, key: str) -> Option<i64> {
+    try { .Some(std.time.parse_rfc3339(field(r, [key.clone()]).as_str() ?? "")?.ns) } catch { std.Malformed { .. } => .None }
+}
+
+/// How long a run had at least one trial going, and how long it had none between two. A run
+/// resumed the next day did not take a day.
+pub fn elapsed(all: Vec<Row>) -> (i64, i64) {
+    let spans: Vec<(i64, i64)> = []
+    for r in all { if r.start > 0 && r.end > r.start { spans.push((r.start, r.end)) } }
+    if spans.len() == 0 { return (0, 0) }
+    spans.sort_by { (a: (i64, i64), b: (i64, i64)) -> std.Ordering => a.0.cmp(b.0) }
+    let busy: i64 = 0
+    let idle: i64 = 0
+    let until = spans[0].0
+    for (start, end) in spans {
+        if start > until { idle += start - until; until = start }
+        if end > until { busy += end - until; until = end }
+    }
+    (busy, idle)
+}
+
+priv fn hours(ns: i64) -> str {
+    let s = ns / 1_000_000_000
+    if s < 60 { "$s s" } else if s < 3600 { "${s / 60} min" } else { "${s / 3600} h ${s % 3600 / 60} min" }
+}
+
+/// "ran for 1 h 30 min". Gaps under a minute are the runner's own, not a pause.
+pub fn ran_for(all: Vec<Row>) -> str {
+    let (busy, idle) = elapsed(all)
+    if busy == 0 { return "" }
+    let live = false
+    for r in all { if r.outcome == "running" { live = true } }
+    "${if live { "running for" } else { "ran for" }} ${hours(busy)}${if idle >= 60_000_000_000 { ", pauses of ${hours(idle)} left out" } else { "" }}"
 }
 
 /// For HTML text and for attributes in double quotes.
@@ -192,9 +231,11 @@ priv fn card(root: str, run: str, stamp: i64) -> Card needs { std.sys.Fs, std.sy
         score.push("<span>${esc(a)} <b>${t.pass}/${t.scored}</b></span>")
     }
     let model = field(json(read("$root/$run/${all[0].job}/${all[0].trial}/config.json")), ["agent", "model_name"]).as_str() ?? "unknown model"
-    let rest = "<p class=\"dim\">${esc(model)} · ${count(tasks.len(), "task")} × ${count(arms.len(), "arm")} × ${count(samples.len(), "sample")}</p><div class=\"bar\" aria-hidden=\"true\">$bar</div><p>${std.text.join(legend, " · ")}</p><p class=\"arms\"><span class=\"dim\">Passed / scored</span>$score</p>"
+    let rest = "<p class=\"dim\">${esc(model)} · ${count(tasks.len(), "task")} × ${count(arms.len(), "arm")} × ${count(samples.len(), "sample")}${dotted(ran_for(all))}</p><div class=\"bar\" aria-hidden=\"true\">$bar</div><p>${std.text.join(legend, " · ")}</p><p class=\"arms\"><span class=\"dim\">Passed / scored</span>$score</p>"
     Card { run: run.clone(), stamp, live: running > 0, last, top, rest }
 }
+
+priv fn dotted(s: str) -> str { if s == "" { "" } else { " · $s" } }
 
 priv fn count(n: u64, what: str) -> str { "$n $what${if n == 1 { "" } else { "s" }}" }
 
@@ -351,7 +392,7 @@ priv fn run_page(root: str, run: str) -> str needs { std.sys.Fs, std.sys.Clock }
     }
     tasks.sort()
     samples.sort()
-    let body = "<nav><a href=\"/\">Runs</a></nav><h1>${esc(run)}</h1><p class=\"dim\">${tasks.len()} tasks, ${arms.len()} arms, ${samples.len()} samples</p><div class=\"scroll\"><table><tr><th>Task</th>"
+    let body = "<nav><a href=\"/\">Runs</a></nav><h1>${esc(run)}</h1><p class=\"dim\">${count(tasks.len(), "task")}, ${count(arms.len(), "arm")}, ${count(samples.len(), "sample")}${dotted(ran_for(all))}</p><div class=\"scroll\"><table><tr><th>Task</th>"
     for a in arms { body.push("<th>${esc(a)}</th>") }
     body.push("</tr>")
     for t in tasks {

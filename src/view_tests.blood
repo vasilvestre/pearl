@@ -115,3 +115,16 @@ test "a cut text keeps its end and says so" {
     assert last_of("éabc", 3) == "[… 2 bytes cut]\nabc"
     assert quoted("# Next\nrm") == "    # Next\n    rm\n"
 }
+
+priv fn span_row(start: i64, end: i64, outcome: str) -> Row {
+    let min: i64 = 60_000_000_000
+    Row { arm: "a", sample: "1", task: "t", job: "a-s1", trial: "t__1", outcome: outcome.clone(), why: "", seconds: 0, tokens: 0, last: 0, start: start * min, end: end * min }
+}
+
+test "a run lasts as long as its trials, counted once and without the pauses" {
+    assert ran_for([]) == ""
+    // Out of order, one inside another, one that overlaps.
+    assert ran_for([span_row(20, 70, "pass"), span_row(1, 31, "pass"), span_row(5, 9, "fail")]) == "ran for 1 h 9 min"
+    assert ran_for([span_row(1, 11, "pass"), span_row(131, 136, "running")]) == "running for 15 min, pauses of 2 h 0 min left out"
+    assert ran_for([span_row(0, 0, "interrupted")]) == ""
+}

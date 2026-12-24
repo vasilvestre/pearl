@@ -142,7 +142,7 @@ priv fn debug_run(run: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { s
         if !tasks.contains(r.task) { tasks.push(r.task.clone()) }
     }
     tasks.sort()
-    let out = "# ${leaf(run)}\n\n${tasks.len()} tasks, ${arms.len()} arms, ${all.len()} trials started. Folder: $run\n\n## Arms\n\n"
+    let out = "# ${leaf(run)}\n\n${tasks.len()} tasks, ${arms.len()} arms, ${all.len()} trials started${dotted(ran_for(all))}. Folder: $run\n\n## Arms\n\n"
     for a in arms {
         let t = tally(all, a)
         out.push("- $a: ${t.pass}/${t.scored} pass, ${t.dropped} not scored (provider or infra), ${t.open} unfinished, median ${clock(median(t.secs).to_i64() * 1000)} and ${thousands(median(t.tokens))} tokens\n")
