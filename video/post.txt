@@ -1,0 +1,9 @@
+Harbor reinstalls your coding agent before every trial. pearl doesn't.
+
+8.7× less waiting per trial (1.7× if Harbor gets the same image)
+Live agent logs, sub-agents included
+Arm vs arm, task by task
+
+Written in Blood 🩸 So is every frame of this video.
+
+https://github.com/vasilvestre/pearl

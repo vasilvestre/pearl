@@ -1,0 +1,53 @@
+1
+00:00:00,900 --> 00:00:03,500
+This is pearl. It runs Harbor tasks
+with OpenCode.
+
+2
+00:00:03,700 --> 00:00:07,700
+Harbor installs the agent before every trial.
+Three minutes, each time.
+
+3
+00:00:07,900 --> 00:00:12,200
+pearl installs it once per task,
+then starts from that image.
+
+4
+00:00:12,400 --> 00:00:14,700
+8.7 times less waiting around each trial.
+
+5
+00:00:15,200 --> 00:00:20,300
+Watch the whole run as it happens:
+every arm, every sample.
+
+6
+00:00:20,600 --> 00:00:23,300
+Open a trial and read
+the agent's log, live.
+
+7
+00:00:23,500 --> 00:00:26,500
+Its sub-agents are there too,
+with tokens and cost.
+
+8
+00:00:26,800 --> 00:00:30,100
+See the config the agent ran with.
+The secrets stay hidden.
+
+9
+00:00:30,400 --> 00:00:35,300
+Compare two arms, task by task.
+pearl tells you when the gap could be luck.
+
+10
+00:00:35,500 --> 00:00:38,000
+An outage is not a fail.
+pearl never scores it.
+
+11
+00:00:38,900 --> 00:00:41,900
+Written in Blood.
+So is every frame of this video.
