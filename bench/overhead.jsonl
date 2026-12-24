@@ -1,0 +1,15 @@
+{"arm": "harbor", "wall": 160.72, "tests": 19.6, "overhead": 141.13, "agent": 6.97, "reward": 0.0, "round": 1, "load": 10.0, "at": "2026-12-24T10:26:36+00:00"}
+{"arm": "harbor-ready", "wall": 38.01, "tests": 10.47, "overhead": 27.54, "agent": 5.83, "reward": 0.0, "round": 1, "load": 8.5, "at": "2026-12-24T10:27:14+00:00"}
+{"arm": "pearl", "wall": 27.53, "tests": 11.09, "overhead": 16.44, "agent": 5.59, "reward": 0.0, "round": 1, "load": 7.6, "at": "2026-12-24T10:27:42+00:00"}
+{"arm": "harbor-ready", "wall": 37.95, "tests": 10.6, "overhead": 27.35, "agent": 5.86, "reward": 0.0, "round": 2, "load": 8.1, "at": "2026-12-24T10:28:20+00:00"}
+{"arm": "pearl", "wall": 25.21, "tests": 10.14, "overhead": 15.07, "agent": 5.6, "reward": 0.0, "round": 2, "load": 8.6, "at": "2026-12-24T10:28:45+00:00"}
+{"arm": "harbor", "wall": 151.97, "tests": 12.63, "overhead": 139.35, "agent": 6.01, "reward": 0.0, "round": 2, "load": 11.0, "at": "2026-12-24T10:31:17+00:00"}
+{"arm": "pearl", "wall": 26.48, "tests": 10.95, "overhead": 15.53, "agent": 5.73, "reward": 0.0, "round": 3, "load": 9.5, "at": "2026-12-24T10:31:43+00:00"}
+{"arm": "harbor", "wall": 156.14, "tests": 11.91, "overhead": 144.23, "agent": 5.63, "reward": 0.0, "round": 3, "load": 7.3, "at": "2026-12-24T10:34:20+00:00"}
+{"arm": "harbor-ready", "wall": 38.67, "tests": 11.34, "overhead": 27.33, "agent": 5.45, "reward": 0.0, "round": 3, "load": 7.7, "at": "2026-12-24T10:34:58+00:00"}
+{"arm": "harbor", "wall": 153.96, "tests": 14.27, "overhead": 139.69, "agent": 6.35, "reward": 0.0, "round": 4, "load": 7.7, "at": "2026-12-24T10:37:32+00:00"}
+{"arm": "harbor-ready", "wall": 45.85, "tests": 15.53, "overhead": 30.33, "agent": 7.3, "reward": 0.0, "round": 4, "load": 9.9, "at": "2026-12-24T10:38:18+00:00"}
+{"arm": "pearl", "wall": 29.32, "tests": 10.44, "overhead": 18.88, "agent": 5.43, "reward": 0.0, "round": 4, "load": 14.5, "at": "2026-12-24T10:38:47+00:00"}
+{"arm": "harbor-ready", "wall": 39.19, "tests": 12.03, "overhead": 27.16, "agent": 5.33, "reward": 0.0, "round": 5, "load": 10.8, "at": "2026-12-24T10:39:27+00:00"}
+{"arm": "pearl", "wall": 28.33, "tests": 12.26, "overhead": 16.07, "agent": 5.72, "reward": 0.0, "round": 5, "load": 10.7, "at": "2026-12-24T10:39:55+00:00"}
+{"arm": "harbor", "wall": 152.2, "tests": 11.71, "overhead": 140.49, "agent": 6.23, "reward": 0.0, "round": 5, "load": 8.1, "at": "2026-12-24T10:42:27+00:00"}

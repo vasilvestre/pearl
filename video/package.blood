@@ -1,0 +1,5 @@
+Package {
+    name: "film"
+    entry: "film.main"
+    deps: [Dep { name: "svg", source: .Blood }, Dep { name: "motion", source: .Blood }]
+}

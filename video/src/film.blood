@@ -1,0 +1,476 @@
+/// The launch video, drawn frame by frame. Prints raw RGBA frames for ffmpeg; see render.sh.
+/// The look is Blood's own: the drop, red and white on black, and the glow of its launch film. The timings come from bench/overhead.jsonl.
+namespace film
+
+priv const W: u64 = 1920
+priv const H: u64 = 1080
+priv const FPS: u64 = 30
+priv const SECONDS: f64 = 28.0
+
+priv const BLACK: str = "#050404"
+priv const RED: str = "#ff3a2a"
+priv const BLOOD: str = "#dc1f3a"
+priv const DARK: str = "#4c1210"
+priv const WHITE: str = "#f2f2f2"
+priv const GREY: str = "#a0a0a0"
+
+priv struct Glyph { advance: f64, scale: f64, path: str }
+priv struct Fonts { glyphs: Map<str, Glyph> }
+
+/// Median seconds of one trial, the task's own tests left out, per arm of the benchmark.
+priv struct Times { harbor: f64, ready: f64, pearl: f64, rounds: u64 }
+
+// Numbers
+
+/// `x` with `digits` decimals.
+priv fn fixed(x: f64, digits: u64) -> str {
+    let unit: f64 = 1.0
+    for _ in 0u64..digits { unit *= 10.0 }
+    let n = (std.f64.abs(x) * unit + 0.5).to_u64()
+    let whole = n / unit.to_u64()
+    let out = if x < 0.0 && n > 0 { "-$whole" } else { "$whole" }
+    if digits > 0 {
+        let rest = "${n % unit.to_u64()}"
+        out.push(".")
+        for _ in rest.len()..digits { out.push("0") }
+        out.push(rest)
+    }
+    out
+}
+
+priv fn n(x: f64) -> str { fixed(x, 2) }
+
+priv fn clamp01(x: f64) -> f64 { if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x } }
+
+/// How far a movement starting at `from_` and lasting `len` seconds is, eased out.
+priv fn ease(t: f64, from_: f64, len: f64) -> f64 {
+    let u = 1.0 - clamp01((t - from_) / len)
+    1.0 - u * u * u * u
+}
+
+// Drawing
+
+priv fn width(fonts: Fonts, font: str, size: f64, spacing: f64, s: str) -> f64 {
+    let x = 0.0
+    for c in s.chars() {
+        let code: u32 = c
+        if fonts.glyphs.get_view("$font$code") is .Some(g) { x += (g.advance / 1000.0 + spacing) * size }
+    }
+    x
+}
+
+priv fn letters(mut out: str, fonts: Fonts, font: str, x0: f64, y: f64, size: f64, spacing: f64, fill: str, s: str) {
+    let x = x0
+    for c in s.chars() {
+        let code: u32 = c
+        if fonts.glyphs.get_view("$font$code") is .Some(g) {
+            if g.path != "" {
+                let k = fixed(g.scale * size / 1000.0, 5)
+                out.push("<path transform=\"matrix($k 0 0 -$k ${n(x)} ${n(y)})\" fill=\"$fill\" d=\"${g.path}\"/>")
+            }
+            x += (g.advance / 1000.0 + spacing) * size
+        }
+    }
+}
+
+priv fn centred(mut out: str, fonts: Fonts, font: str, y: f64, size: f64, spacing: f64, fill: str, s: str) {
+    letters(mut out, fonts, font, (W.to_f64() - width(fonts, font, size, spacing, s)) / 2.0, y, size, spacing, fill, s)
+}
+
+priv fn shape(mut out: str, d: str, fill: str, opacity: f64) {
+    out.push("<path d=\"$d\" fill=\"$fill\" fill-opacity=\"${fixed(opacity, 3)}\"/>")
+}
+
+priv fn line(mut out: str, d: str, stroke: str, w: f64, opacity: f64) {
+    out.push("<path d=\"$d\" fill=\"none\" stroke=\"$stroke\" stroke-width=\"${n(w)}\" stroke-opacity=\"${fixed(opacity, 3)}\"/>")
+}
+
+priv fn circle(mut out: str, x: f64, y: f64, r: f64, fill: str, opacity: f64) {
+    if r <= 0.0 { return }
+    out.push("<circle cx=\"${n(x)}\" cy=\"${n(y)}\" r=\"${n(r)}\" fill=\"$fill\" fill-opacity=\"${fixed(opacity, 3)}\"/>")
+}
+
+/// The same uneven number for the same `i` in every frame.
+priv fn rough(i: u64) -> f64 { ((i * 7919 + 104729) % 1000).to_f64() / 1000.0 }
+
+/// A word stamped in red ink with ragged edges, as on Blood's site. Returns its width.
+priv fn stamp(mut out: str, fonts: Fonts, x: f64, y: f64, size: f64, grown: f64, s: str) -> f64 {
+    let w = width(fonts, "bold", size, 0.02, s) + size * 0.5
+    let shown = w * grown
+    let top = y - size * 0.92
+    let bottom = y + size * 0.32
+    let steps = (w / (size * 0.35)).to_u64() + 1
+    let seed = (x * 3.0 + y).to_u64()
+    let d = "M${n(x)} ${n(top)}"
+    for i in 0..=steps { d.push("L${n(x + shown * i.to_f64() / steps.to_f64())} ${n(top + rough(seed + i) * size * 0.1)}") }
+    for i in 0..=steps { d.push("L${n(x + shown * (steps - i).to_f64() / steps.to_f64())} ${n(bottom - rough(seed + i + 50) * size * 0.1)}") }
+    d.push("Z")
+    shape(mut out, d, BLOOD, 1.0)
+    if grown > 0.85 { letters(mut out, fonts, "bold", x + size * 0.25, y, size, 0.02, "#0b0606", s) }
+    w
+}
+
+/// Words side by side; those between square brackets are stamped.
+priv fn sentence(mut out: str, fonts: Fonts, x0: f64, y: f64, size: f64, fill: str, grown: f64, parts: Vec<str>) -> f64 {
+    let x = x0
+    for p in parts {
+        if p.starts_with("[") { x += stamp(mut out, fonts, x, y, size, grown, p[1..p.len() - 1]) }
+        else {
+            letters(mut out, fonts, "mono", x, y, size, 0.0, fill, p)
+            x += width(fonts, "mono", size, 0.0, p)
+        }
+        x += size * 0.55
+    }
+    x - size * 0.55 - x0
+}
+
+priv fn sentence_centred(mut out: str, fonts: Fonts, y: f64, size: f64, fill: str, grown: f64, parts: Vec<str>) {
+    let probe = ""
+    let w = sentence(mut probe, fonts, 0.0, y, size, fill, grown, parts)
+    let _ = sentence(mut out, fonts, (W.to_f64() - w) / 2.0, y, size, fill, grown, parts)
+}
+
+/// A drop of radius `r` whose tip stands `reach` radii above its centre. At 1 it is a circle.
+priv fn drop(mut out: str, x: f64, y: f64, r: f64, reach: f64, fill: str) {
+    circle(mut out, x, y, r, fill, 1.0)
+    if reach > 1.01 {
+        let c = 1.0 / reach
+        let s = std.f64.sqrt(1.0 - c * c)
+        out.push("<path d=\"M${n(x)} ${n(y - r * reach)}L${n(x + r * s)} ${n(y - r * c)}L${n(x - r * s)} ${n(y - r * c)}Z\" fill=\"$fill\"/>")
+    }
+}
+
+priv fn pearl(mut out: str, x: f64, y: f64, r: f64, white: f64) {
+    circle(mut out, x, y, r, BLOOD, 1.0)
+    out.push("<circle cx=\"${n(x)}\" cy=\"${n(y)}\" r=\"${n(r)}\" fill=\"url(#pearl)\" fill-opacity=\"${fixed(white, 3)}\"/>")
+    circle(mut out, x - r * 0.34, y - r * 0.38, r * 0.22 * white, "#ffffff", 0.7)
+}
+
+/// Blood's wordmark, drop included, 371 units high in the logo file.
+priv fn logo(mut out: str, fonts: Fonts, x: f64, y: f64, k: f64, fill: str) {
+    out.push("<g transform=\"matrix(${fixed(k, 4)} 0 0 ${fixed(k, 4)} ${n(x)} ${n(y)})\" fill=\"$fill\">")
+    if fonts.glyphs.get_view("logo0") is .Some(g) { out.push("<path transform=\"matrix(.7706 0 0 .7706 -272.8 -229.24)\" d=\"${g.path}\"/>") }
+    if fonts.glyphs.get_view("logo1") is .Some(g) { out.push("<path d=\"${g.path}\"/>") }
+    out.push("</g>")
+}
+
+/// A bar filled with slanted strokes, as in the benchmarks on Blood's site.
+priv fn bar(mut out: str, x: f64, y: f64, w: f64, h: f64, fill: str, stroke: str) {
+    if w < 2.0 { return }
+    shape(mut out, "M${n(x)} ${n(y)}h${n(w)}v${n(h)}h-${n(w)}Z", fill, 1.0)
+    let d = ""
+    let at = 0.0
+    while at + h * 0.6 < w {
+        d.push("M${n(x + at)} ${n(y + h)}l${n(h * 0.6)} -${n(h)}")
+        at += 13.0
+    }
+    if d != "" { line(mut out, d, stroke, 3.0, 0.55) }
+}
+
+/// Opens a group that cuts in fast at `from_` and out at `to`. False when it is not on screen.
+priv fn open(mut out: str, t: f64, from_: f64, to: f64) -> bool {
+    if t < from_ || t >= to { return false }
+    let shown = ease(t, from_, 0.4)
+    out.push("<g opacity=\"${fixed(shown * clamp01((to - t) / 0.18), 3)}\" transform=\"translate(0 ${n((1.0 - shown) * 28.0)})\">")
+    true
+}
+
+priv fn background(mut out: str) {
+    out.push("<defs><linearGradient id=\"pearl\" x1=\".1\" y1=\"0\" x2=\".9\" y2=\"1\"><stop offset=\"0\" stop-color=\"#ffffff\"/><stop offset=\".5\" stop-color=\"#ffe3df\"/><stop offset=\".8\" stop-color=\"#ff9d95\"/><stop offset=\"1\" stop-color=\"#dc1f3a\"/></linearGradient></defs>")
+    shape(mut out, "M0 0H1920V1080H0Z", BLACK, 1.0)
+}
+
+// Scenes
+
+priv const HIT: f64 = 0.85
+
+/// The drop falls, lands and is a pearl.
+priv fn title(mut out: str, fonts: Fonts, t: f64) {
+    if t >= 4.4 { return }
+    out.push("<g opacity=\"${fixed(clamp01((4.4 - t) / 0.18), 3)}\">")
+    let floor = 390.0
+    if t < HIT {
+        let u = t / HIT
+        drop(mut out, 960.0, -160.0 + (floor + 160.0) * u * u, 96.0, 1.85 + u * 0.5, BLOOD)
+    } else {
+        let since = t - HIT
+        for i in 0..3 {
+            let age = since - i.to_f64() * 0.13
+            if age > 0.0 && age < 1.1 {
+                let r = 110.0 + ease(age, 0.0, 1.1) * (760.0 - i.to_f64() * 160.0)
+                out.push("<ellipse cx=\"960\" cy=\"470\" rx=\"${n(r)}\" ry=\"${n(r * 0.26)}\" fill=\"none\" stroke=\"$RED\" stroke-width=\"5\" stroke-opacity=\"${fixed(1.0 - age / 1.1, 3)}\"/>")
+            }
+        }
+        if since < 1.0 {
+            for i in 0..18 {
+                let side = rough(i) * 2.0 - 1.0
+                let up = 500.0 + rough(i + 40) * 560.0
+                let y = 450.0 - up * since + 1500.0 * since * since
+                circle(mut out, 960.0 + side * 900.0 * since, y, (5.0 + rough(i + 80) * 12.0) * (1.0 - since), RED, 1.0)
+            }
+        }
+        // It lands flat, then settles.
+        let wobble = std.f64.exp(0.0 - since * 5.0) * std.f64.cos(since * 17.0)
+        out.push("<g transform=\"translate(960 ${n(floor)}) scale(${fixed(1.0 + wobble * 0.32, 4)} ${fixed(1.0 - wobble * 0.32, 4)})\">")
+        pearl(mut out, 0.0, 0.0, 96.0 + ease(t, HIT, 0.7) * 24.0, ease(t, HIT + 0.1, 0.9))
+        out.push("</g>")
+    }
+    if t > HIT + 0.1 {
+        let size = 300.0 + (1.0 - ease(t, HIT + 0.1, 0.45)) * 60.0
+        centred(mut out, fonts, "serif", 790.0, size, 0.01, RED, "PEARL")
+    }
+    if t > 1.7 { sentence_centred(mut out, fonts, 920.0, 50.0, WHITE, ease(t, 1.8, 0.4), ["runs", "[HARBOR TASKS]", "with OpenCode."]) }
+    out.push("</g>")
+}
+
+priv fn problem(mut out: str, fonts: Fonts, t0: f64) {
+    if !open(mut out, t0, 4.4, 10.0) { return }
+    let t = t0 - 4.4
+    let u = clamp01((t - 0.5) / 3.0)
+    letters(mut out, fonts, "serif", 130.0, 250.0, 110.0, 0.01, RED, "HARBOR INSTALLS")
+    letters(mut out, fonts, "serif", 130.0, 640.0, 420.0, -0.01, RED, "${fixed(181.0 * u, 0)}")
+    letters(mut out, fonts, "serif", 130.0, 790.0, 130.0, 0.01, RED, "SECONDS")
+    if t > 3.4 { let _ = sentence(mut out, fonts, 134.0, 900.0, 44.0, WHITE, ease(t, 3.4, 0.4), ["before", "[EVERY TRIAL]", "starts."]) }
+    if t > 3.4 { letters(mut out, fonts, "mono", 134.0, 965.0, 30.0, 0.0, GREY, "median of 87 real trials") }
+    // The terminal of the launch film: an outline, nothing filled.
+    line(mut out, "M940 330H1800V800H940Z M940 390H1800", RED, 4.0, 0.9)
+    for i in 0..3 { circle(mut out, 972.0 + i.to_f64() * 28.0, 360.0, 7.0, RED, 0.9) }
+    let steps = ["apt-get install nodejs npm", "nvm install 22", "npm install opencode"]
+    for i in 0..steps.len() {
+        let at = 0.4 + i.to_f64() * 1.0
+        if t < at { break }
+        let y = 475.0 + i.to_f64() * 105.0
+        letters(mut out, fonts, "mono", 985.0, y, 42.0, 0.0, RED, "$$")
+        let typed = ((t - at) * 45.0).to_u64()
+        let s = steps[i]
+        letters(mut out, fonts, "mono", 1035.0, y, 42.0, 0.0, WHITE, s[0..std.num.min(typed, s.len())])
+        let gone = clamp01((t - at) / 1.0)
+        shape(mut out, "M1035 ${n(y + 22.0)}h${n(700.0 * gone)}v8h-${n(700.0 * gone)}Z", RED, 0.9)
+    }
+    out.push("</g>")
+}
+
+priv fn race(mut out: str, fonts: Fonts, times: Times, t0: f64) {
+    if !open(mut out, t0, 10.0, 16.6) { return }
+    let t = t0 - 10.0
+    let run = 4.6
+    let clock = times.harbor * clamp01((t - 0.6) / run)
+    letters(mut out, fonts, "serif", 130.0, 210.0, 110.0, 0.01, RED, "ONE TRIAL, THREE WAYS")
+    let speed = "×${fixed(times.harbor / run, 0)} speed"
+    letters(mut out, fonts, "mono", 1790.0 - width(fonts, "mono", 34.0, 0.0, speed), 205.0, 34.0, 0.0, GREY, speed)
+    let ends = [times.harbor, times.ready, times.pearl]
+    for i in 0..3 {
+        let y = 330.0 + i.to_f64() * 200.0
+        let ours = i == 2
+        if ours { let _ = sentence(mut out, fonts, 130.0, y, 44.0, WHITE, 1.0, ["[PEARL RUN]", "checks the model first"]) }
+        else { letters(mut out, fonts, "mono", 130.0, y, 44.0, 0.0, WHITE, if i == 0 { "harbor run" } else { "harbor run + pearl's prepared image" }) }
+        let at = std.num.min(clock, ends[i])
+        bar(mut out, 130.0, y + 32.0, 1340.0, 66.0, "#0e0c0c", "#2a2424")
+        bar(mut out, 130.0, y + 32.0, 1340.0 * at / times.harbor, 66.0, if ours { RED } else { "#6e6666" }, if ours { "#8c0f16" } else { "#3a3434" })
+        letters(mut out, fonts, "serif", 1510.0, y + 94.0, 92.0, 0.0, if ours { RED } else if clock >= ends[i] { WHITE } else { GREY }, "${fixed(at, 1)} s")
+    }
+    letters(mut out, fonts, "mono", 130.0, 965.0, 30.0, 0.0, GREY, "Same task, same agent, instant fake model. Median of ${times.rounds}.")
+    letters(mut out, fonts, "mono", 130.0, 1010.0, 30.0, 0.0, GREY, "Tests and the one-time image build left out.")
+    out.push("</g>")
+}
+
+priv fn number(mut out: str, fonts: Fonts, times: Times, t0: f64) {
+    if !open(mut out, t0, 16.6, 19.8) { return }
+    let t = t0 - 16.6
+    let size = 500.0 + (1.0 - ease(t, 0.0, 0.5)) * 120.0
+    centred(mut out, fonts, "serif", 560.0, size, 0.0, RED, "${fixed(times.harbor / times.pearl, 1)}×")
+    centred(mut out, fonts, "serif", 740.0, 150.0, 0.01, RED, "LESS WAITING")
+    if t > 0.7 {
+        sentence_centred(mut out, fonts, 880.0, 46.0, WHITE, ease(t, 0.8, 0.4), ["around each trial.", "[${fixed(times.ready / times.pearl, 1)}×]", "when Harbor gets the same image."])
+    }
+    out.push("</g>")
+}
+
+priv fn verdicts(mut out: str, fonts: Fonts, t0: f64) {
+    if !open(mut out, t0, 19.8, 24.0) { return }
+    let t = t0 - 19.8
+    letters(mut out, fonts, "serif", 130.0, 210.0, 110.0, 0.01, RED, "A ZERO IS NOT ALWAYS A FAIL")
+    let kinds = ["fail", "provider", "infra"]
+    let whats = ["the agent got it wrong.", "quota, outage, retired model.", "the tests could not start."]
+    let thens = ["scored", "tried again, never scored", "tried again, never scored"]
+    for i in 0..3 {
+        let from_ = 0.35 + i.to_f64() * 0.4
+        if t < from_ { break }
+        let y = 390.0 + i.to_f64() * 175.0
+        let _ = stamp(mut out, fonts, 130.0, y, 62.0, ease(t, from_, 0.35), kinds[i])
+        letters(mut out, fonts, "mono", 640.0, y - 12.0, 48.0, 0.0, WHITE, whats[i])
+        letters(mut out, fonts, "mono", 640.0, y + 44.0, 36.0, 0.0, GREY, thens[i])
+    }
+    if t > 1.8 { letters(mut out, fonts, "mono", 130.0, 940.0, 42.0, 0.0, WHITE, "Provider down? The run stops. The same command resumes it.") }
+    out.push("</g>")
+}
+
+priv fn ending(mut out: str, fonts: Fonts, t0: f64) {
+    if t0 < 24.0 { return }
+    let t = t0 - 24.0
+    out.push("<g opacity=\"${fixed(ease(t, 0.0, 0.4), 3)}\">")
+    pearl(mut out, 580.0, 270.0, 78.0, 1.0)
+    letters(mut out, fonts, "serif", 700.0, 345.0, 230.0, 0.01, RED, "PEARL")
+    let typed = std.num.min((clamp01((t - 0.4) / 0.9) * 26.0).to_u64(), 26)
+    line(mut out, "M430 450H1490V580H430Z", RED, 4.0, 0.9)
+    letters(mut out, fonts, "mono", 480.0, 533.0, 54.0, 0.0, RED, "$$")
+    letters(mut out, fonts, "mono", 540.0, 533.0, 54.0, 0.0, WHITE, "pearl run harbor-job.json "[0..typed])
+    centred(mut out, fonts, "mono", 680.0, 42.0, 0.0, WHITE, "Same job files. Same result folders.")
+    if t > 1.2 {
+        let shown = ease(t, 1.2, 0.4)
+        out.push("<g opacity=\"${fixed(shown, 3)}\">")
+        centred(mut out, fonts, "mono", 815.0, 34.0, 0.0, GREY, "the tool and every frame of this video, written in")
+        logo(mut out, fonts, 960.0 - 1283.0 * 0.36 / 2.0, 860.0, 0.36, BLOOD)
+        out.push("</g>")
+    }
+    out.push("</g>")
+}
+
+pub fn frame(fonts: Fonts, times: Times, t: f64) -> str {
+    let out = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1920 1080\" width=\"1920\" height=\"1080\">"
+    background(mut out)
+    title(mut out, fonts, t)
+    problem(mut out, fonts, t)
+    race(mut out, fonts, times, t)
+    number(mut out, fonts, times, t)
+    verdicts(mut out, fonts, t)
+    ending(mut out, fonts, t)
+    out.push("</svg>")
+    out
+}
+
+// Glow
+
+/// The glow is worked out on a picture this many times smaller.
+priv const CELL: u64 = 6
+
+/// One box blur along lines of `len` cells, `step` apart; `next` is the gap between two lines.
+priv fn blur(from_: [f32], mut to: Vec<f32>, lines: u64, next: u64, len: u64, step: u64, radius: u64) {
+    let share: f32 = 1.0 / (2 * radius + 1).to_f32()
+    for l in 0..lines {
+        let base = l * next
+        let sum: f32 = 0.0
+        for i in 0..radius { sum += from_[base + i * step] }
+        for i in 0..len {
+            if i + radius < len { sum += from_[base + (i + radius) * step] }
+            if i > radius { sum -= from_[base + (i - radius - 1) * step] }
+            to[base + i * step] = sum * share
+        }
+    }
+}
+
+/// Lets what is red shine onto its surroundings, as in Blood's launch film.
+priv fn glow(mut px: Vec<u8>) {
+    let w = W / CELL
+    let h = H / CELL
+    let a: Vec<f32> = []
+    for y in 0..h {
+        for x in 0..w {
+            let sum = 0u64
+            for dy in 0u64..3 {
+                for dx in 0u64..3 {
+                    let i = ((y * CELL + dy * 2) * W + x * CELL + dx * 2) * 4
+                    let r = px[i].to_u64()
+                    let g = px[i + 1].to_u64()
+                    if r > g { sum += r - g }
+                }
+            }
+            a.push(sum.to_f32() / 9.0)
+        }
+    }
+    let b = a.clone()
+    let near = a.clone()
+    for _ in 0..2 {
+        blur(near, mut b, h, w, w, 1, 3)
+        blur(b, mut near, w, 1, h, w, 3)
+    }
+    let far = near.clone()
+    for _ in 0..2 {
+        blur(far, mut b, h, w, w, 1, 20)
+        blur(b, mut far, w, 1, h, w, 20)
+    }
+    let cell = CELL.to_f32()
+    for y in 0..H {
+        let fy = std.num.min(y.to_f32() / cell, (h - 1).to_f32())
+        let y0 = std.num.min(fy.to_u64(), h - 2)
+        let v = fy - y0.to_f32()
+        for x in 0..W {
+            let fx = std.num.min(x.to_f32() / cell, (w - 1).to_f32())
+            let x0 = std.num.min(fx.to_u64(), w - 2)
+            let u = fx - x0.to_f32()
+            let i = y0 * w + x0
+            let light: f32 = 0.0
+            for (weight, at) in [((1.0 - u) * (1.0 - v), i), (u * (1.0 - v), i + 1), ((1.0 - u) * v, i + w), (u * v, i + w + 1)] {
+                light += weight * (near[at] * 0.28 + far[at] * 0.55)
+            }
+            let p = (y * W + x) * 4
+            px[p] = std.num.min(px[p].to_f32() + light, 255.0).to_u8()
+            px[p + 1] = std.num.min(px[p + 1].to_f32() + light * 0.10, 255.0).to_u8()
+            px[p + 2] = std.num.min(px[p + 2].to_f32() + light * 0.08, 255.0).to_u8()
+        }
+    }
+}
+
+// Input
+
+priv fn load_fonts(source: str) -> Fonts fails { std.Malformed, std.Overflow } {
+    let glyphs = Map.new<str, Glyph>()
+    for line in source.lines() {
+        let f = line.split("\t")
+        if f.len() < 5 { continue }
+        glyphs.insert("${f[0]}${f[1]}", Glyph { advance: std.num.parse_f64(f[2])?, scale: std.num.parse_f64(f[3])?, path: f[4].clone() })
+    }
+    Fonts { glyphs }
+}
+
+priv fn median(rows: str, arm: str) -> f64 {
+    let xs: Vec<f64> = []
+    for line in rows.lines() {
+        let v = std.json.Value.parse(line) catch { std.json.Bad { .. } => .Null }
+        let name = if v.get_view("arm") is .Some(a) { a.as_str() ?? "" } else { "" }
+        if name == arm { if v.get_view("overhead") is .Some(o) { xs.push(o.as_f64() ?? 0.0) } }
+    }
+    if xs.len() == 0 { return 0.0 }
+    xs.sort_by { (a: f64, b: f64) -> std.Ordering => if a < b { std.Ordering.Less } else if a > b { std.Ordering.Greater } else { std.Ordering.Equal } }
+    let mid = xs.len() / 2
+    if xs.len() % 2 == 1 { xs[mid] } else { (xs[mid - 1] + xs[mid]) / 2.0 }
+}
+
+test "the median ignores the other arms" {
+    let rows = "{\"arm\":\"a\",\"overhead\":3}\n{\"arm\":\"b\",\"overhead\":90}\n{\"arm\":\"a\",\"overhead\":1}\n{\"arm\":\"a\",\"overhead\":2}"
+    assert median(rows, "a") == 2.0
+}
+
+test "numbers are rounded, not cut" {
+    assert fixed(1.96, 1) == "2.0"
+    assert fixed(-0.304, 2) == "-0.30"
+    assert fixed(12.05, 2) == "12.05"
+}
+
+/// `film GLYPHS ROWS FIRST LAST`: frames FIRST to LAST, excluded, on standard output.
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            let args = std.os.args()
+            if args.len() != 4 { std.sys.Stdio.eprintln("film GLYPHS ROWS FIRST LAST"); return 2 }
+            let fonts = load_fonts(std.sys.Fs.read_text(args[0])?)?
+            let rows = std.sys.Fs.read_text(args[1])?
+            let rounds = 0u64
+            for line in rows.lines() { if line.contains("\"arm\": \"pearl\"") { rounds += 1 } }
+            let times = Times { harbor: median(rows, "harbor"), ready: median(rows, "harbor-ready"), pearl: median(rows, "pearl"), rounds }
+            if times.harbor == 0.0 || times.ready == 0.0 || times.pearl == 0.0 { std.sys.Stdio.eprintln("film: an arm has no timing"); return 1 }
+            let last = std.num.min(std.num.parse_u64(args[3])?, (SECONDS * FPS.to_f64()).to_u64())
+            for i in std.num.parse_u64(args[2])?..last {
+                let surface = svg.render(std.bytes.of_str(frame(fonts, times, i.to_f64() / FPS.to_f64())), W, H)?
+                glow(mut surface.pixels)
+                std.sys.Stdio.write_out(surface.pixels)?
+            }
+            0
+        } catch {
+            std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("film: cannot use $path"); 1 },
+            std.Malformed { .. } => { std.sys.Stdio.eprintln("film: malformed input"); 1 },
+            std.Overflow { .. } => { std.sys.Stdio.eprintln("film: number too large"); 1 },
+            _ => { std.sys.Stdio.eprintln("film: a frame could not be drawn"); 1 },
+        }
+    }
+}

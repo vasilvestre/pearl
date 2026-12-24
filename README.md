@@ -18,6 +18,29 @@ Harbor itself is only needed to download the tasks.
 | The provider goes down and every trial left fails | The run stops after six provider failures in a row |
 | Several arms mean several runs | One queue runs the arms side by side, so a slow hour hits them all |
 
+## Is it faster?
+
+One trial, median of five, the task's own tests left out:
+
+| | Seconds | Range |
+| --- | --- | --- |
+| `harbor run` | 140.5 | 139.4 to 144.2 |
+| `harbor run`, started from pearl's prepared image | 27.4 | 27.2 to 30.3 |
+| `pearl run`, its model check included | 16.1 | 15.1 to 18.9 |
+
+So 8.7 times less waiting than stock Harbor, and 1.7 times less when Harbor gets the same image.
+Most of the gain is the prepared image, not the language.
+
+What this does not say: a real agent works for minutes, and pearl does not make it work faster.
+The model here is a local fake that answers at once, the task is `sparql-university`, and Harbor is 0.30.0.
+Building the image takes about two minutes, once per task, and is not counted.
+The machine was running another benchmark; the order of the three changed every round.
+The rows are in `bench/overhead.jsonl`. To measure again, prepare the image with one `pearl check`, then:
+
+```bash
+python3 bench/overhead.py 5 out.jsonl
+```
+
 ## Use
 
 ```bash
@@ -70,3 +93,10 @@ Needs Blood 0.0.20, clang 16 or later, and Docker with Compose.
 blood test
 blood build pearl.main -o ./pearl
 ```
+
+## Video
+
+`video/pearl.mp4` is drawn frame by frame by `video/src/film.blood`, glow included. ffmpeg only encodes it.
+Its timings are read from `bench/overhead.jsonl`. `video/render.sh OUT.mp4` renders it again in about 40 seconds.
+The logo is Blood's (MIT), the fonts are Libre Caslon Condensed and OpenMono (OFL).
+pearl is not an official Blood project.
