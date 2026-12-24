@@ -10,8 +10,8 @@ It runs one agent, `opencode-v2`. For another agent use `harbor run`.
 
 ## Before the first run
 
-- `pearl` on the `PATH`. If it is missing: clone https://github.com/vasilvestre/pearl and run
-  `blood pkg fetch && blood build pearl.main -o ./pearl`, with Blood 0.0.20 and clang 16 or later.
+- `pearl` on the `PATH`. If it is missing: take the archive for this system from
+  https://github.com/vasilvestre/pearl/releases/latest, or build it as the README says.
 - Docker with Compose, and Harbor to download tasks: `harbor download terminal-bench/sparql-university --cache`.
 - The provider's key in the environment. Never write its value in a job, a command or a reply.
 

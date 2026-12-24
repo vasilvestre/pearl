@@ -42,6 +42,12 @@ blood build pearl.main -o ./pearl    # about a minute
 - **A Compose project is named from the whole path.** Two runs at once have trials of the same name.
 - A trap ends the whole process, server included. For outside data use what can fail, not what can trap.
 
+## Release
+
+Change `VERSION` in `src/pearl.blood`, commit, then push the tag `vX.Y.Z`. `release.yml` builds and tests three
+systems, checks that the binary says the tag's version, and publishes the archives.
+Started by hand (`gh workflow run release`), it does all but publish.
+
 ## Verdicts
 
 `judge` in `src/verdict.blood` takes the first that holds:

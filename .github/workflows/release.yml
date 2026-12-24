@@ -1,0 +1,71 @@
+name: release
+
+# A tag vX.Y.Z builds pearl for three systems and publishes the archives.
+# Started by hand, it builds and checks them, and publishes nothing.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      matrix:
+        include:
+          - { name: linux-x64, os: ubuntu-24.04, target: x86_64-linux-musl }
+          - { name: linux-arm64, os: ubuntu-24.04-arm, target: aarch64-linux-musl }
+          - { name: macos-arm64, os: macos-15, target: arm64-apple-darwin }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      # Static binaries: they run on any distribution.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends clang lld musl-dev
+      - if: matrix.name != 'linux-arm64'
+        uses: anomalyco/blood/.github/actions/setup-blood@aca318dd3399d2e5fd63f1c4ac201eb34419c615
+        with:
+          version: 0.0.20
+      # Blood has an arm64 Linux toolchain, but its setup action does not install it yet.
+      - if: matrix.name == 'linux-arm64'
+        run: |
+          curl -fsSLo blood.tar.gz https://github.com/anomalyco/blood/releases/download/v0.0.20/blood-0.0.20-linux-arm64.tar.gz
+          echo "0a743a752bc9577bb88f3b4a73ca159025f5397d893754c868adaec1799b280c  blood.tar.gz" | sha256sum -c
+          mkdir -p "$RUNNER_TEMP/blood" && tar -xzf blood.tar.gz -C "$RUNNER_TEMP/blood"
+          dirname "$(find "$RUNNER_TEMP/blood" -type f -name blood -perm -u+x | head -1)" >> "$GITHUB_PATH"
+          rm blood.tar.gz
+      - run: blood pkg fetch
+      - run: blood test
+      - run: blood build pearl.main --release --target ${{ matrix.target }} -o ./pearl
+      - if: runner.os == 'macOS'
+        run: codesign --force --sign - pearl
+      - name: The binary says the version of the tag
+        run: |
+          got=$(./pearl --version)
+          echo "$got"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then test "$got" = "pearl ${GITHUB_REF_NAME#v}"; fi
+      - run: tar -czf pearl-${{ matrix.name }}.tar.gz pearl LICENSE README.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pearl-${{ matrix.name }}
+          path: pearl-${{ matrix.name }}.tar.gz
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - run: sha256sum pearl-*.tar.gz > SHA256SUMS.txt
+      - run: gh release create "$GITHUB_REF_NAME" pearl-*.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
