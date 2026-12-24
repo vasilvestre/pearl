@@ -1,0 +1,252 @@
+/// pearl: runs Harbor tasks with OpenCode.
+namespace pearl
+
+priv const USAGE: str = """
+pearl run JOB.json... [--name NAME] [--samples N] [--slots N] [--tasks a,b] [--out DIR]
+pearl check JOB.json...   ask each arm's model one question, run nothing
+pearl status RUN_DIR      read the results of a run, finished or not
+"""
+
+/// Provider failures in a row, over all slots, after which the run stops starting trials.
+priv const GIVE_UP: u64 = 6
+/// Tries of a trial whose result says nothing about the agent.
+priv const TRIES: u64 = 3
+
+priv struct Trial { job: u64, task: Task, image: str, dir: str }
+
+priv fn say(s: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$s\n")) }
+
+/// Finds a task where `harbor download` puts it: one folder per version.
+priv fn find_task(home: str, name: str) -> Task needs { std.sys.Fs } fails { Bad } {
+    let root = "$home/.cache/harbor/tasks/packages/$name"
+    let versions = std.sys.Fs.list(root) catch { std.sys.IoError { .. } => Vec.new<std.sys.DirEntry>() }
+    if versions.len() == 0 { fail Bad { why: "$name is not in Harbor's cache; run: harbor download $name --cache" } }
+    if versions.len() > 1 { fail Bad { why: "$name has ${versions.len()} versions under $root; keep the one this run needs" } }
+    let dir = "$root/${versions[0].name}"
+    parse_task(read("$dir/task.toml"), leaf(name), dir)?
+}
+
+priv fn field(v: std.json.Value, path: Vec<str>) -> std.json.Value {
+    let at = v.clone()
+    for key in path { at = at.get(key) ?? .Null }
+    at
+}
+
+priv fn median(xs: Vec<u64>) -> u64 {
+    if xs.len() == 0 { return 0 }
+    let s = xs.clone()
+    s.sort()
+    s[s.len() / 2]
+}
+
+priv fn agent_seconds(r: std.json.Value) -> u64 {
+    let at = field(r, ["agent_execution"])
+    try {
+        let a = std.time.parse_rfc3339(field(at, ["started_at"]).as_str() ?? "")?
+        let b = std.time.parse_rfc3339(field(at, ["finished_at"]).as_str() ?? "")?
+        std.num.max((b.ns - a.ns) / 1_000_000_000, 0).to_u64()
+    } catch { std.Malformed { .. } => 0 }
+}
+
+/// The verdict on a trial Harbor ran.
+priv fn judge_harbor(dir: str, r: std.json.Value) -> Verdict needs { std.sys.Fs } {
+    let exception = field(r, ["exception_info", "exception_type"]).as_str() ?? ""
+    let code: i64 = if exception == "NonZeroAgentExitCodeError" { 1 } else { 0 }
+    let reward = field(r, ["verifier_result", "rewards", "reward"]).as_f64()
+    judge(read_events(read("$dir/agent/opencode-v2.txt")), code, exception == "AgentTimeoutError", reward, read("$dir/verifier/test-stdout.txt"))
+}
+
+/// One line per arm, from the result files alone.
+priv fn status(run: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let arms: Vec<str> = []
+    let jobs = std.sys.Fs.list(run)?
+    for j in jobs {
+        let cut = j.name.split("-s")
+        if cut.len() < 2 || j.name.starts_with(".") { continue }
+        let arm = j.name[0..j.name.len() - cut[cut.len() - 1].len() - 2].clone()
+        if !arms.contains(arm) { arms.push(arm) }
+    }
+    for arm in arms {
+        let pass = 0u64
+        let scored = 0u64
+        let dropped = 0u64
+        let open = 0u64
+        let secs: Vec<u64> = []
+        let tokens: Vec<u64> = []
+        for j in jobs {
+            if !j.name.starts_with("$arm-s") || j.name[arm.len() + 2..j.name.len()].contains("-s") { continue }
+            for t in std.sys.Fs.list("$run/${j.name}")? {
+                if t.name.starts_with(".") || !(t.kind is .Dir) { continue }
+                let r = std.json.Value.parse(read("$run/${j.name}/${t.name}/result.json")) catch { std.json.Bad { .. } => .Null }
+                let outcome = field(r, ["pearl", "outcome"]).as_str() ?? ""
+                let why = field(r, ["pearl", "why"]).as_str() ?? ""
+                if outcome == "" {
+                    if field(r, ["finished_at"]).is_null() { open += 1; continue }
+                    let v = judge_harbor("$run/${j.name}/${t.name}", r)
+                    outcome = v.outcome.name()
+                    why = v.why.clone()
+                }
+                if outcome == "provider" || outcome == "infra" { dropped += 1; continue }
+                scored += 1
+                if outcome == "pass" { pass += 1 } else { say("  $outcome  ${j.name}/${t.name}  $why") }
+                secs.push(agent_seconds(r))
+                tokens.push((field(r, ["agent_result", "n_input_tokens"]).as_u64() ?? 0) + (field(r, ["agent_result", "n_output_tokens"]).as_u64() ?? 0))
+            }
+        }
+        say("$arm: $pass/$scored pass, $dropped dropped (provider or infra), $open unfinished, median ${median(secs)} s and ${median(tokens) / 1000}k tokens")
+    }
+}
+
+/// Runs a trial until its result is about the agent, or the tries are spent. An abandoned try
+/// moves under `.retries`, out of the way of whatever counts trials.
+priv fn settle(job: Job, t: Trial, owner: str, broken: std.sync.Atomic<u64>) -> str
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError }
+{
+    let line = ""
+    for attempt in 1..=TRIES {
+        if broken.load(.SeqCst) >= GIVE_UP { return "skipped, the provider is down" }
+        if std.sys.Fs.exists(t.dir)? {
+            let kept = "${std.path.parent(t.dir) ?? "."}/.retries"
+            std.sys.Fs.make_dir_all(kept)?
+            // Reports count every folder with a result.json.
+            if std.sys.Fs.exists("${t.dir}/result.json")? { std.sys.Fs.rename("${t.dir}/result.json", "${t.dir}/attempt.json")? }
+            std.sys.Fs.rename(t.dir, "$kept/${leaf(t.dir)}-${std.sys.Clock.wall().ns}")?
+        }
+        let r = run_trial(job, t.task, t.image, t.dir, .None, owner)?
+        let k = (r.events.input + r.events.output) / 1000
+        line = "${r.outcome.name()}  ${r.seconds} s  ${k}k tokens  ${r.why}"
+        if r.outcome is .Provider { let _ = broken.fetch_add(1, .SeqCst) } else { broken.store(0, .SeqCst) }
+        if r.outcome.scored() { return line }
+        if attempt < TRIES { std.time.sleep(std.time.seconds(30)) }
+    }
+    line
+}
+
+priv fn run(args: Vec<str>, home: str, only_check: bool) -> u8
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.tasks.Tasks }
+    fails { Bad, std.sys.IoError, std.Malformed, std.Overflow }
+{
+    let jobs: Vec<Job> = []
+    let samples = 1u64
+    let slots = 4u64
+    let name = "run"
+    let out = ""
+    let wanted: Vec<str> = []
+    let i = 0u64
+    while i < args.len() {
+        let a = args[i].clone()
+        if a.starts_with("--") {
+            if i + 1 >= args.len() { fail Bad { why: "$a needs a value" } }
+            let v = args[i + 1].clone()
+            if a == "--samples" { samples = std.num.parse_u64(v)? }
+            else if a == "--slots" { slots = std.num.max(std.num.parse_u64(v)?, 1) }
+            else if a == "--name" { name = v.clone() }
+            else if a == "--out" { out = v.clone() }
+            else if a == "--tasks" { wanted = v.split(",") }
+            else { fail Bad { why: "unknown option $a" } }
+            i += 2
+        } else {
+            jobs.push(parse_job(std.sys.Fs.read_text(a)?)?)
+            i += 1
+        }
+    }
+    if jobs.len() == 0 { fail Bad { why: "name at least one job file" } }
+    for job in jobs {
+        for key in job.secrets { if std.sys.Env.var(key) is .None { fail Bad { why: "$key is not set" } } }
+    }
+    if out == "" { out = jobs[0].dir.clone() }
+    if out == "" { out = "jobs" }
+    std.sys.Fs.make_dir_all("$out/$name")?
+    let root = std.sys.Fs.resolve("$out/$name")?
+    let owner = sh(["id", "-u"], 10).out.trim().clone()
+
+    // Everything that can be wrong is found here, before the first paid request.
+    let trials: Vec<Trial> = []
+    let skipped = 0u64
+    for j in 0..jobs.len() {
+        let probed = false
+        for full in jobs[j].tasks {
+            if wanted.len() > 0 && !wanted.contains(leaf(full)) { continue }
+            let task = find_task(home, full)?
+            let scratch = "$root/.setup/${jobs[j].arm}"
+            std.sys.Fs.make_dir_all(scratch)?
+            let image = prepare(jobs[j], task, scratch)?
+            if !probed {
+                probed = true
+                // A new folder each time: an interrupted probe leaves files only root can delete.
+                let dir = "$scratch/probe-${std.sys.Clock.wall().ns}"
+                let r = run_trial(jobs[j], task, image, dir, .Some("Reply with the single word OK."), owner)?
+                if !(r.outcome is .Pass) { fail Bad { why: "${jobs[j].arm} cannot reach ${jobs[j].model}: ${r.why}" } }
+                say("${jobs[j].arm}: ${jobs[j].model} answers in ${r.seconds} s")
+            }
+            if only_check { break }
+            for s in 1..=samples {
+                let dir = "$root/${jobs[j].arm}-s$s/${task.name}__1"
+                let old = std.json.Value.parse(read("$dir/result.json")) catch { std.json.Bad { .. } => .Null }
+                let outcome = field(old, ["pearl", "outcome"]).as_str() ?? ""
+                if outcome != "" && outcome != "provider" && outcome != "infra" { skipped += 1; continue }
+                trials.push(Trial { job: j, task: task.clone(), image: image.clone(), dir })
+            }
+        }
+        if !probed { fail Bad { why: "no task of ${jobs[j].arm} matches --tasks" } }
+    }
+    if only_check { return 0 }
+    // Arms side by side: the same sample and task start close together, so a slow hour at the
+    // provider falls on all of them.
+    trials.sort_by { (a: Trial, b: Trial) -> std.Ordering => order_key(a).cmp(order_key(b)) }
+    say("${trials.len()} trials to run, $skipped already done, $slots at a time, in $root")
+
+    let done: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+    let broken: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+    let total = trials.len()
+    let next: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+    scope {
+        let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        for _ in 0..std.num.min(slots, total) {
+            workers.push(fork {
+                while true {
+                    let n = next.fetch_add(1, .SeqCst)
+                    if n >= total { break }
+                    let t = trials.view_of()[n]
+                    let line = try { settle(jobs[t.job], t, owner, broken)? } catch { std.sys.IoError { path, .. } => "error  cannot use $path" }
+                    let count = done.fetch_add(1, .SeqCst) + 1
+                    say("[$count/$total] ${leaf(std.path.parent(t.dir) ?? "")} ${t.task.name}  $line")
+                }
+            })
+        }
+        for w in move workers { std.tasks.Task.join_ok(move w) }
+    }
+    say("")
+    status(root)?
+    if broken.load(.SeqCst) >= GIVE_UP {
+        say("stopped: the provider failed $GIVE_UP times in a row. The same command resumes the run.")
+        return 1
+    }
+    0
+}
+
+priv fn order_key(t: Trial) -> str {
+    let job = leaf(std.path.parent(t.dir) ?? "")
+    let cut = job.split("-s")
+    "${cut[cut.len() - 1]}/${t.task.name}/$job"
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        let home = std.sys.Env.var("HOME") ?? ""
+        let verb = if args.len() > 0 { args[0].clone() } else { "" }
+        let rest = if args.len() > 1 { args.slice(1, args.len()) } else { Vec.new<str>() }
+        try {
+            if verb == "run" { run(rest, home, false)? }
+            else if verb == "check" { run(rest, home, true)? }
+            else if verb == "status" && rest.len() == 1 { status(rest[0])?; 0 }
+            else { std.sys.Stdio.eprintln(USAGE); 2 }
+        } catch {
+            Bad { why } => { std.sys.Stdio.eprintln("pearl: $why"); 1 },
+            std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("pearl: cannot use $path"); 1 },
+            std.Malformed { .. } => { std.sys.Stdio.eprintln("pearl: a file is not UTF-8, or an option is not a number"); 1 },
+            std.Overflow { .. } => { std.sys.Stdio.eprintln("pearl: a number is too large"); 1 },
+        }
+    }
+}

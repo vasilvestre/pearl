@@ -1,0 +1,192 @@
+/// Reads the job files Harbor reads. A setting pearl does not know how to honour is refused:
+/// ignoring it would change what a result means.
+namespace pearl
+
+pub struct Bad { why: str }
+
+/// One arm: the same agent on the same tasks.
+pub struct Job {
+    arm: str,
+    dir: str,
+    model: str,
+    version: str,
+    /// The agent object as written, `${KEY}` references included: it goes into every trial's
+    /// config.json, so it must never hold a resolved secret.
+    agent: str,
+    /// opencode.json, web tools denied when the job says so.
+    config: str,
+    skills: Vec<str>,
+    /// `docker exec -e` values: `KEY` alone is inherited, so a secret never reaches a command line.
+    env: Vec<str>,
+    secrets: Vec<str>,
+    volumes: Vec<str>,
+    compose: Vec<str>,
+    tasks: Vec<str>,
+}
+
+pub struct Task {
+    name: str,
+    dir: str,
+    image: str,
+    cpus: str,
+    memory_mb: i64,
+    agent_sec: u64,
+    tests_sec: u64,
+}
+
+pub fn q(s: str) -> str { std.json.encode<str>(s) }
+
+/// A JSON object from name, encoded value, name, encoded value.
+pub fn obj(parts: Vec<str>) -> str {
+    let out = "{"
+    for i in 0..parts.len() / 2 {
+        if i > 0 { out.push(",") }
+        out.push("${q(parts[i * 2])}:${parts[i * 2 + 1]}")
+    }
+    out.push("}")
+    out
+}
+
+pub fn list(items: Vec<str>) -> str { "[${std.text.join(items, ",")}]" }
+
+priv fn child(v: std.json.Value, key: str) -> std.json.Value {
+    v.get(key) ?? .Null
+}
+
+priv fn strings(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..v.len() {
+        if v.at_view(i) is .Some(x) { if x.as_str() is .Some(s) { out.push(s) } }
+    }
+    out
+}
+
+/// The job's opencode.json. Policies are evaluated last, so the denial holds even where an agent
+/// allows the tool.
+pub fn opencode_config(config: std.json.Value, deny_web: bool) -> str {
+    let parts: Vec<str> = []
+    if config is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] != "policies" {
+                parts.push(keys[i].clone())
+                parts.push(values[i].encode())
+            }
+        }
+    }
+    let policies: Vec<str> = []
+    let own = child(config, "policies")
+    if own.is_array() {
+        for i in 0..own.len() { if own.at_view(i) is .Some(p) { policies.push(p.encode()) } }
+    }
+    if deny_web {
+        for tool in ["websearch", "webfetch"] {
+            policies.push(obj(["action", q("tool.use"), "resource", q("$tool:*"), "effect", q("deny")]))
+        }
+    }
+    if policies.len() > 0 {
+        parts.push("policies")
+        parts.push(list(policies))
+    }
+    obj(parts)
+}
+
+/// Refuses every key of `v` outside `known`, unless it is null.
+priv fn only(v: std.json.Value, where_: str, known: Vec<str>) -> () fails { Bad } {
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if !known.contains(keys[i]) && !values[i].is_null() {
+                fail Bad { why: "$where_ sets \"${keys[i]}\", which pearl does not support" }
+            }
+        }
+    }
+}
+
+pub fn parse_job(source: str) -> Job fails { Bad } {
+    let v = try { std.json.Value.parse(source)? } catch {
+        std.json.Bad { at, .. } => fail Bad { why: "not JSON, at byte $at" },
+    }
+    only(v, "the job", ["schema_version", "job_name", "jobs_dir", "n_samples", "n_concurrent_trials", "quiet", "retry", "datasets", "agents", "environment"])?
+    let agents = child(v, "agents")
+    let .Some(agent) = agents.at_view(0) else { fail Bad { why: "the job has no agent" } }
+    if agents.len() != 1 { fail Bad { why: "the job has several agents; write one job per arm" } }
+    only(agent, "the agent", ["name", "model_name", "skills", "kwargs", "env"])?
+    if text(agent, "name") != "opencode-v2" { fail Bad { why: "pearl only runs opencode-v2" } }
+    let kwargs = child(agent, "kwargs")
+    only(kwargs, "kwargs", ["version", "disable_web_search", "opencode_config", "variant", "reasoning_effort"])?
+    let version = text(kwargs, "version")
+    if version == "" { fail Bad { why: "kwargs.version must pin an OpenCode release" } }
+    let model = text(agent, "model_name")
+    let variant = if text(kwargs, "variant") != "" { text(kwargs, "variant") } else { text(kwargs, "reasoning_effort") }
+    if variant != "" { model.push("#$variant") }
+    let environment = child(v, "environment")
+    only(environment, "environment", ["mounts", "extra_docker_compose"])?
+
+    let arm = text(v, "job_name")
+    let env: Vec<str> = []
+    let secrets: Vec<str> = []
+    if child(agent, "env") is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let key = keys[i]
+            let value = values[i].as_str() ?? values[i].encode()
+            if key == "BENCH_ARM" { arm = value.clone() }
+            if value == "$${$key}" {
+                env.push(key.clone())
+                secrets.push(key.clone())
+            } else if value.contains("$${") {
+                fail Bad { why: "env.$key must be a plain value or \"$${$key}\"" }
+            } else {
+                env.push("$key=$value")
+            }
+        }
+    }
+    let volumes: Vec<str> = []
+    let mounts = child(environment, "mounts")
+    if mounts.is_array() { for i in 0..mounts.len() { if mounts.at_view(i) is .Some(m) { volumes.push(m.encode()) } } }
+
+    let tasks: Vec<str> = []
+    let datasets = child(v, "datasets")
+    for i in 0..datasets.len() {
+        if datasets.at_view(i) is .Some(d) {
+            only(d, "the dataset", ["name", "ref", "version", "task_names"])?
+            for t in strings(child(d, "task_names")) { tasks.push(t.clone()) }
+        }
+    }
+    if tasks.len() == 0 { fail Bad { why: "the job names no task (datasets[].task_names)" } }
+    Job {
+        arm, model, version, env, secrets, volumes, tasks,
+        dir: text(v, "jobs_dir"),
+        agent: agent.encode(),
+        config: opencode_config(child(kwargs, "opencode_config"), child(kwargs, "disable_web_search").as_bool() ?? false),
+        skills: strings(child(agent, "skills")),
+        compose: strings(child(environment, "extra_docker_compose")),
+    }
+}
+
+priv fn seconds(v: Option<toml.Value>) -> u64 {
+    if v is .Some(t) {
+        if t.get_float("timeout_sec") is .Some(f) { return f.to_u64() }
+        if t.get_int("timeout_sec") is .Some(i) { return std.num.max(i, 0).to_u64() }
+    }
+    0
+}
+
+pub fn parse_task(source: str, name: str, dir: str) -> Task fails { Bad } {
+    let doc = try { toml.parse(source)? } catch { toml.Error { line, msg, .. } => fail Bad { why: "$name: task.toml line $line: $msg" } }
+    let .Some(env) = doc.get_table("environment") else { fail Bad { why: "$name: no [environment]" } }
+    let .Some(image) = env.get_str("docker_image") else { fail Bad { why: "$name has no docker_image, and pearl does not build task images" } }
+    if env.get_bool("allow_internet") is .Some(false) { fail Bad { why: "$name runs without internet, which pearl does not support" } }
+    if (env.get_int("gpus") ?? 0) != 0 { fail Bad { why: "$name needs a GPU" } }
+    if doc.get("steps") is .Some(_) { fail Bad { why: "$name has several steps" } }
+    if env.get_array("mcp_servers") is .Some(servers) {
+        if servers.len() > 0 { fail Bad { why: "$name brings its own MCP servers" } }
+    }
+    if env.get_table("env") is .Some(toml.Value.Table { entries }) { if entries.len() > 0 { fail Bad { why: "$name sets [environment.env]" } } }
+    if doc.get_table("verifier") is .Some(verifier) {
+        if verifier.get_table("env") is .Some(toml.Value.Table { entries }) { if entries.len() > 0 { fail Bad { why: "$name sets [verifier.env]" } } }
+    }
+    let agent_sec = seconds(doc.get_table("agent"))
+    let tests_sec = seconds(doc.get_table("verifier"))
+    if agent_sec == 0 || tests_sec == 0 { fail Bad { why: "$name: agent and verifier need a timeout_sec" } }
+    let cpus = if env.get_float("cpus") is .Some(f) { "$f" } else { "${env.get_int("cpus") ?? 1}" }
+    Task { name: name.clone(), dir: dir.clone(), image, cpus, memory_mb: env.get_int("memory_mb") ?? 2048, agent_sec, tests_sec }
+}

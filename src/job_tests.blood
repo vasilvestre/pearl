@@ -1,0 +1,39 @@
+namespace pearl
+
+priv fn job_with(agent_extra: str, env: str) -> str {
+    let head = r#"{"job_name":"j","jobs_dir":"out","datasets":[{"name":"d","task_names":["org/a","org/b"]}],"agents":[{"name":"opencode-v2","model_name":"p/m","kwargs":{"version":"2.6.3","disable_web_search":true,"opencode_config":{"plugins":["x"],"policies":[{"action":"a"}]}}"#
+    "$head,\"env\":{$env}$agent_extra}]}"
+}
+
+priv fn refusal(source: str) -> str { try { let _ = parse_job(source)?; "" } catch { Bad { why } => why } }
+
+test "a Harbor job gives an arm" {
+    let job = parse_job(job_with("", r#""KEY":"${KEY}","BENCH_ARM":"bare""#))?
+    assert job.arm == "bare"
+    assert job.tasks.len() == 2
+    assert job.env[0] == "KEY"
+    assert job.env[1] == "BENCH_ARM=bare"
+    assert job.secrets.len() == 1
+    assert job.config == r#"{"plugins":["x"],"policies":[{"action":"a"},{"action":"tool.use","resource":"websearch:*","effect":"deny"},{"action":"tool.use","resource":"webfetch:*","effect":"deny"}]}"#
+}
+
+test "what pearl cannot honour is refused" {
+    assert refusal(job_with(",\"max_timeout_sec\":5", "")).contains("max_timeout_sec")
+    assert refusal(job_with("", r#""A":"x-${KEY}""#)).contains("env.A")
+    assert refusal("{").contains("not JSON")
+}
+
+test "a task's limits come from task.toml" {
+    let t = parse_task("[environment]\ndocker_image='i:1'\ncpus=2\nmemory_mb=4096\nallow_internet=true\n[agent]\ntimeout_sec=900.0\n[verifier]\ntimeout_sec=60\n", "a", "/a")?
+    assert t.image == "i:1"
+    assert t.cpus == "2"
+    assert t.agent_sec == 900
+    assert t.tests_sec == 60
+    let offline = try { let _ = parse_task("[environment]\ndocker_image='i'\nallow_internet=false\n", "a", "/a")?; "" } catch { Bad { why } => why }
+    assert offline.contains("without internet")
+}
+
+test "two runs never share a container" {
+    assert project("/jobs/one/bare-s1/a__1") != project("/jobs/two/bare-s1/a__1")
+    assert project("/jobs/one/bare-s1/a__1") == project("/jobs/one/bare-s1/a__1")
+}

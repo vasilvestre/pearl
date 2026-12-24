@@ -1,0 +1,105 @@
+/// Says why a trial ended the way it did. Pure: no Docker, no files. The rules exist because a
+/// zero reward has three unrelated causes, and only one of them is about the agent.
+namespace pearl
+
+@derive(Copy, Eq)
+pub enum Outcome { Pass, Fail, Timeout, AgentError, Provider, Infra }
+
+pub fn Outcome.name(o: Outcome) -> str {
+    match o {
+        .Pass => "pass",
+        .Fail => "fail",
+        .Timeout => "timeout",
+        .AgentError => "agent-error",
+        .Provider => "provider",
+        .Infra => "infra",
+    }
+}
+
+/// Whether the trial says something about the agent. The others are run again.
+pub fn Outcome.scored(o: Outcome) -> bool { !(o is .Provider | .Infra) }
+
+pub struct Verdict { outcome: Outcome, why: str }
+
+/// What OpenCode's JSON event stream adds up to.
+pub struct Events {
+    input: u64 = 0,
+    cached: u64 = 0,
+    output: u64 = 0,
+    requests: u64 = 0,
+    /// The first error event the provider caused, then the first one it did not.
+    provider_error: str = "",
+    agent_error: str = "",
+    /// The last event is a provider retry: the clock ran out on the provider.
+    ends_on_retry: bool = false,
+}
+
+priv fn number(v: std.json.Value, key: str) -> u64 {
+    if v.get_view(key) is .Some(n) { n.as_u64() ?? 0 } else { 0 }
+}
+
+priv fn text(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(s) { s.as_str() ?? "" } else { "" }
+}
+
+/// A 400 or an overflowing context comes from what the agent sent. Everything else under
+/// `provider.` (no answer, no quota, a retired model) would hit any agent.
+priv fn is_provider(error: std.json.Value) -> bool {
+    let kind = text(error, "type")
+    let status = number(error, "status")
+    kind.starts_with("provider.") && status != 400 && status != 413 && status != 422 && !kind.contains("context")
+}
+
+pub fn read_events(log: str) -> Events {
+    let e = Events {}
+    for line in log.lines() {
+        if !line.starts_with("{") { continue }
+        let event = try { std.json.Value.parse(line)? } catch { std.json.Bad { .. } => continue }
+        let kind = text(event, "type")
+        e.ends_on_retry = false
+        if kind == "step_finish" {
+            e.requests += 1
+            if event.get_view("part") is .Some(part) {
+                if part.get_view("tokens") is .Some(t) {
+                    e.input += number(t, "input")
+                    e.output += number(t, "output") + number(t, "reasoning")
+                    if t.get_view("cache") is .Some(c) {
+                        e.cached += number(c, "read")
+                        e.input += number(c, "read") + number(c, "write")
+                    }
+                }
+            }
+        }
+        if kind == "retry" || kind == "error" {
+            if event.get_view("error") is .Some(error) {
+                let ours = is_provider(error)
+                let what = "${text(error, "type")}: ${text(error, "message")}"
+                if kind == "retry" { e.ends_on_retry = ours }
+                else if ours { if e.provider_error == "" { e.provider_error = what } }
+                else if e.agent_error == "" { e.agent_error = what }
+            }
+        }
+    }
+    e
+}
+
+/// The task's test script downloads its own tools and writes 0 when that fails. All three signs
+/// are needed, so an agent that broke its container still fails.
+pub fn tests_never_ran(output: str) -> bool {
+    output.contains("curl: (") && output.contains("command not found") && !output.contains("test session starts")
+}
+
+/// `code` is the agent's exit code, `timed_out` whether its time was up.
+pub fn judge(e: Events, code: i64, timed_out: bool, reward: Option<f64>, tests: str) -> Verdict {
+    if e.provider_error != "" { return Verdict { outcome: .Provider, why: e.provider_error.clone() } }
+    if timed_out && e.ends_on_retry { return Verdict { outcome: .Provider, why: "time ran out on a provider retry" } }
+    // Out of time and no reward: the agent may have broken what the tests need, so it still counts.
+    if timed_out && reward is .None { return Verdict { outcome: .Timeout, why: "the agent ran out of time" } }
+    let .Some(r) = reward else { return Verdict { outcome: .Infra, why: "the tests wrote no reward" } }
+    if r >= 1.0 { return Verdict { outcome: .Pass, why: "" } }
+    if tests_never_ran(tests) { return Verdict { outcome: .Infra, why: "the tests could not install their tools" } }
+    if timed_out { return Verdict { outcome: .Timeout, why: "the agent ran out of time" } }
+    if e.agent_error != "" { return Verdict { outcome: .AgentError, why: e.agent_error.clone() } }
+    if code != 0 { return Verdict { outcome: .AgentError, why: "opencode exited with $code" } }
+    Verdict { outcome: .Fail, why: "the tests failed" }
+}

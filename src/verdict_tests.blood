@@ -1,0 +1,49 @@
+namespace pearl
+
+priv const STEP: str = r#"{"type":"step_finish","part":{"tokens":{"input":610,"output":82,"reasoning":410,"cache":{"read":7284,"write":0}}}}"#
+priv const RETRY: str = r#"{"type":"retry","attempt":3,"error":{"type":"provider.internal","message":"Provider request failed with HTTP 502","status":502}}"#
+
+priv fn outcome(log: str, code: i64, timed_out: bool, reward: Option<f64>, tests: str) -> str {
+    judge(read_events(log), code, timed_out, reward, tests).outcome.name()
+}
+
+test "tokens add up, cached input included" {
+    let e = read_events("nvm noise\n$STEP\n$STEP")
+    assert e.requests == 2
+    assert e.input == 15788
+    assert e.cached == 14568
+    assert e.output == 984
+}
+
+test "a reward decides when the agent ran" {
+    assert outcome(STEP, 0, false, .Some(1.0), "") == "pass"
+    assert outcome(STEP, 0, false, .Some(0.0), "test session starts") == "fail"
+    assert outcome(STEP, 124, true, .Some(1.0), "") == "pass"
+    assert outcome(STEP, 124, true, .Some(0.0), "") == "timeout"
+    assert outcome(STEP, 1, false, .Some(0.0), "") == "agent-error"
+    assert outcome(STEP, 124, true, .None, "") == "timeout"
+}
+
+test "provider failures are not the agent's" {
+    let quota = r#"{"type":"error","error":{"type":"provider.quota","message":"limit is used up","status":402}}"#
+    let silent = r#"{"type":"error","error":{"type":"provider.transport","message":"Timed out waiting for response headers"}}"#
+    let retired = r#"{"type":"error","error":{"type":"provider.invalid-request","message":"Model has been deprecated","status":410}}"#
+    for log in [quota, silent, retired] { assert outcome(log, 1, false, .Some(0.0), "") == "provider" }
+    assert outcome("$STEP\n$RETRY", 124, true, .Some(0.0), "") == "provider"
+}
+
+test "a retry the agent recovered from does not count" {
+    assert outcome("$RETRY\n$STEP", 124, true, .Some(0.0), "") == "timeout"
+}
+
+test "a request the provider rejects as malformed is the agent's" {
+    let bad = r#"{"type":"error","error":{"type":"provider.invalid-request","message":"bad tool schema","status":400}}"#
+    assert outcome(bad, 1, false, .Some(0.0), "") == "agent-error"
+}
+
+test "tests that could not start are infrastructure, a broken container is not" {
+    let offline = "curl: (6) Could not resolve host\n/tests/test.sh: line 21: uvx: command not found"
+    assert outcome(STEP, 0, false, .Some(0.0), offline) == "infra"
+    assert outcome(STEP, 0, false, .None, "") == "infra"
+    assert outcome(STEP, 0, false, .Some(0.0), "bash: curl: command not found") == "fail"
+}
