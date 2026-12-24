@@ -25,6 +25,7 @@ Good morning. Read [AGENTS.md](AGENTS.md) first, then:
 3. Run the checks:
 
    ```bash
+   blood pkg fetch
    blood check
    blood test
    blood build pearl.main -o ./pearl

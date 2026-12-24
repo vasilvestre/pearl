@@ -27,6 +27,7 @@ You need [Blood 0.0.20](https://github.com/anomalyco/blood#get-started), clang 1
 
 ```bash
 git clone https://github.com/vasilvestre/pearl && cd pearl
+blood pkg fetch
 blood build pearl.main -o ./pearl
 ```
 

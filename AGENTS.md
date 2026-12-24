@@ -21,6 +21,7 @@ Read this before you change it. Contribution rules are in [CONTRIBUTING.md](CONT
 ## Commands
 
 ```bash
+blood pkg fetch                      # once after a clone
 blood check                          # types, a few seconds
 blood test                           # no Docker, no network
 blood build pearl.main -o ./pearl    # about a minute

@@ -18,9 +18,10 @@ jobs:
       - uses: anomalyco/blood/.github/actions/setup-blood@aca318dd3399d2e5fd63f1c4ac201eb34419c615
         with:
           version: 0.0.20
+      - run: blood pkg fetch
       - run: blood check
       - run: blood test
       - run: blood build pearl.main -o ./pearl
       - name: The film still compiles
         working-directory: video
-        run: blood check && blood test
+        run: blood pkg fetch && blood check && blood test
