@@ -48,6 +48,11 @@ An outage is not a fail.
 pearl never scores it.
 
 11
-00:00:38,900 --> 00:00:41,900
-Written in Blood.
-So is every frame of this video.
+00:00:38,700 --> 00:00:41,300
+Then let your agent debug the run.
+One command.
+
+12
+00:00:41,500 --> 00:00:44,200
+The agent said "done".
+The tests said "3 failed".

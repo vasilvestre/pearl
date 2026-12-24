@@ -337,8 +337,42 @@ priv const TRIAL: f64 = 20.4
 priv const CONFIG: f64 = 26.6
 priv const DELTA: f64 = 30.2
 priv const AFTER: f64 = 35.4
+priv const DEBUG: f64 = 38.4
+priv const END: f64 = 44.4
 
 /// Words over the page, on a shadow that keeps them readable.
+/// What `pearl debug` prints about a real trial, shortened: the agent says it is done, the tests do not.
+priv fn debug_page(mut out: str, fonts: Fonts, t: f64) {
+    sheet(mut out, fonts, "your agent's terminal")
+    let command = "pearl debug jobs/hard/harness-s1/bn-fit-modify "
+    let typed = std.num.min((clamp01((t - 0.3) / 0.9) * 46.0).to_u64(), 46)
+    letters(mut out, fonts, "mono", 60.0, 200.0, 42.0, 0.0, RED, "$$")
+    letters(mut out, fonts, "mono", 110.0, 200.0, 42.0, 0.0, WHITE, command[0..typed])
+    let lines = [
+        "# bn-fit-modify: fail", "",
+        "## Sessions", "- 0 build: 3:09, 15 tool calls, 214k tokens in, 8k out, 67.4 tokens/s", "",
+        "## Its last message", "    All four steps are done.", "",
+        "## Tests, the end", "    AssertionError: Sampled data for D does not match", "    3 failed, 6 passed in 3.73s", "",
+        "## Next", "- one step in full: pearl debug ... --step 0.24",
+    ]
+    for i in 0..lines.len() {
+        let from_ = 1.4 + i.to_f64() * 0.07
+        if t < from_ { break }
+        let l = lines[i]
+        let y = 280.0 + i.to_f64() * 54.0
+        let head = l.starts_with("#")
+        out.push("<g opacity=\"${fixed(ease(t, from_, 0.15), 3)}\">")
+        letters(mut out, fonts, "mono", 60.0, y, 36.0, 0.0, if head { RED } else { WHITE }, l)
+        out.push("</g>")
+    }
+    let indent = 60.0 + width(fonts, "mono", 36.0, 0.0, "    ")
+    if t > 3.0 { let _ = stamp(mut out, fonts, indent, 280.0 + 6.0 * 54.0, 40.0, ease(t, 3.0, 0.3), "All four steps are done.") }
+    if t > 3.7 {
+        let e = ease(t, 3.7, 0.22)
+        let _ = stamp(mut out, fonts, indent - (1.0 - e) * 60.0, 280.0 + 10.0 * 54.0 + (1.0 - e) * 20.0, 38.0 + (1.0 - e) * 80.0, 1.0, "3 failed")
+    }
+}
+
 priv fn caption(mut out: str, fonts: Fonts, t: f64, title: str, parts: Vec<str>) {
     out.push("<defs><linearGradient id=\"dusk\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#050404\"/><stop offset=\".72\" stop-color=\"#050404\" stop-opacity=\".92\"/><stop offset=\"1\" stop-color=\"#050404\" stop-opacity=\"0\"/></linearGradient></defs><rect width=\"1920\" height=\"300\" fill=\"url(#dusk)\"/>")
     let e = ease(t, 0.1, 0.45)
@@ -350,7 +384,7 @@ priv fn caption(mut out: str, fonts: Fonts, t: f64, title: str, parts: Vec<str>)
 
 /// The page, the camera and the words at `t`, or nothing outside these shots.
 priv fn shot(fonts: Fonts, run: Run, t: f64) -> Option<(str, Camera, str, f64)> {
-    if t < GRID || t >= AFTER { return .None }
+    if t < GRID || (t >= AFTER && t < DEBUG) || t >= END { return .None }
     let page = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1920 1080\">"
     let words = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1920 1080\">"
     let camera = Camera { x: 960.0, y: 400.0, far: 2200.0, yaw: 0.0, pitch: 0.0, roll: 0.0 }
@@ -377,6 +411,13 @@ priv fn shot(fonts: Fonts, run: Run, t: f64) -> Option<(str, Camera, str, f64)> 
         config_page(mut page, fonts, s)
         camera = between(Camera { x: 620.0, y: 480.0, far: 1500.0, yaw: 0.40, pitch: 0.22, roll: 0.05 }, Camera { x: 700.0, y: 420.0, far: 1720.0, yaw: 0.12, pitch: 0.08, roll: 0.01 }, glide(s, -0.5, 3.6))
         caption(mut words, fonts, s, "SEE THE CONFIG", ["what the agent ran with,", "[MINUS THE SECRETS]"])
+    } else if t >= DEBUG {
+        from_ = DEBUG
+        to = END
+        let s = t - DEBUG
+        debug_page(mut page, fonts, s)
+        camera = between(Camera { x: 560.0, y: 300.0, far: 1150.0, yaw: 0.44, pitch: 0.20, roll: 0.05 }, Camera { x: 900.0, y: 440.0, far: 2080.0, yaw: -0.12, pitch: 0.07, roll: -0.01 }, glide(s, 0.5, 2.6))
+        caption(mut words, fonts, s, "LET YOUR AGENT DEBUG", ["one command,", "[IT SEES WHAT BROKE]"])
     } else {
         from_ = DELTA
         to = AFTER
@@ -387,8 +428,9 @@ priv fn shot(fonts: Fonts, run: Run, t: f64) -> Option<(str, Camera, str, f64)> 
     }
     page.push("</svg>")
     flood(mut words, t, GRID)
+    flood(mut words, t, END)
     words.push("</svg>")
-    let light = clamp01((t - from_) / 0.14) * (if to == AFTER { 1.0 } else { clamp01((to - t) / 0.14) })
+    let light = clamp01((t - from_) / 0.14) * (if to == AFTER || to == END { 1.0 } else { clamp01((to - t) / 0.14) })
     .Some((page, camera, words, light))
 }
 

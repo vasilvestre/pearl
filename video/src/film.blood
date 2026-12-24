@@ -5,7 +5,7 @@ namespace film
 priv const W: u64 = 1920
 priv const H: u64 = 1080
 priv const FPS: u64 = 30
-priv const SECONDS: f64 = 42.0
+priv const SECONDS: f64 = 48.0
 
 priv const BLACK: str = "#050404"
 priv const RED: str = "#ff3a2a"
@@ -306,8 +306,8 @@ priv fn verdicts(mut out: str, fonts: Fonts, t0: f64) {
 }
 
 priv fn ending(mut out: str, fonts: Fonts, t0: f64) {
-    if t0 < 38.4 { return }
-    let t = t0 - 38.4
+    if t0 < END { return }
+    let t = t0 - END
     out.push("<g opacity=\"${fixed(ease(t, 0.0, 0.4), 3)}\">")
     pearl(mut out, 580.0, 270.0, 78.0, 1.0)
     letters(mut out, fonts, "serif", 700.0, 345.0, 230.0, 0.01, RED, "PEARL")
@@ -336,7 +336,7 @@ pub fn frame(fonts: Fonts, times: Times, t: f64) -> str {
     verdicts(mut out, fonts, t)
     ending(mut out, fonts, t)
     flood(mut out, t, 14.9)
-    flood(mut out, t, 38.4)
+    flood(mut out, t, END)
     out.push("</svg>")
     out
 }

@@ -9,7 +9,7 @@ blood build film.main -o ./film
 parts=$(mktemp -d)
 trap 'rm -rf "$parts"' EXIT
 # Six processes draw a part each. PNG inside NUT keeps the parts lossless.
-total=1260 step=210
+total=1440 step=240
 for i in 0 1 2 3 4 5; do
   ./film glyphs.tsv ../bench/overhead.jsonl run.tsv $((i * step)) $(((i + 1) * step)) |
     ffmpeg -v error -f rawvideo -pix_fmt rgba -s 1920x1080 -r 30 -i - -c:v libx264 -qp 0 -preset ultrafast -threads 1 "$parts/$i.mkv" &
