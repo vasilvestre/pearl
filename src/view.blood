@@ -21,6 +21,12 @@ priv fn last_write(dir: str) -> i64 needs { std.sys.Fs } {
 
 priv fn is_live(dir: str) -> bool needs { std.sys.Fs, std.sys.Clock } { std.sys.Clock.wall().ns - last_write(dir) < SILENT_NS }
 
+/// "3 of 4: php-inside-go" while `pearl run` prepares images. A run killed meanwhile leaves the file behind.
+priv fn preparing(run: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let file = preparing_file(run)
+    if is_live(file) { read(file) } else { "" }
+}
+
 /// Every trial of a run, in the order of its folders.
 pub fn rows(run: str) -> Vec<Row> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let out: Vec<Row> = []
@@ -215,9 +221,10 @@ priv fn card(root: str, run: str, stamp: i64) -> Card needs { std.sys.Fs, std.sy
     }
     let planned = arms.len() * tasks.len() * samples.len()
     let todo = if planned > all.len() { planned - all.len() } else { 0 }
-    let state = if running > 0 { "running" } else if all.len() == 0 || interrupted + todo > 0 { "interrupted" } else { "done" }
-    let top = "<b>${esc(run)}</b> ${pill(state, if running > 0 { "$running running" } else { state })}"
-    if all.len() == 0 { return Card { run: run.clone(), stamp, live: false, last, top, rest: "<p class=\"dim\">Stopped before its first trial.</p>" } }
+    let waits = preparing("$root/$run")
+    let state = if running > 0 || waits != "" { "running" } else if all.len() == 0 || interrupted + todo > 0 { "interrupted" } else { "done" }
+    let top = "<b>${esc(run)}</b> ${pill(state, if waits != "" { "preparing images, $waits" } else if running > 0 { "$running running" } else { state })}"
+    if all.len() == 0 { return Card { run: run.clone(), stamp, live: waits != "", last, top, rest: if waits != "" { "" } else { "<p class=\"dim\">Stopped before its first trial.</p>" } } }
     let bar = ""
     let legend: Vec<str> = []
     for (n, class, name) in [(pass, "pass", "passed"), (bad, "bad", "failed"), (dropped, "infra", "not scored"), (interrupted, "infra", "interrupted"), (running, "running", "running"), (todo, "todo", "not started")] {
@@ -232,7 +239,7 @@ priv fn card(root: str, run: str, stamp: i64) -> Card needs { std.sys.Fs, std.sy
     }
     let model = field(json(read("$root/$run/${all[0].job}/${all[0].trial}/config.json")), ["agent", "model_name"]).as_str() ?? "unknown model"
     let rest = "<p class=\"dim\">${esc(model)} · ${count(tasks.len(), "task")} × ${count(arms.len(), "arm")} × ${count(samples.len(), "sample")}${dotted(ran_for(all))}</p><div class=\"bar\" aria-hidden=\"true\">$bar</div><p>${std.text.join(legend, " · ")}</p><p class=\"arms\"><span class=\"dim\">Passed / scored</span>$score</p>"
-    Card { run: run.clone(), stamp, live: running > 0, last, top, rest }
+    Card { run: run.clone(), stamp, live: running > 0 || waits != "", last, top, rest }
 }
 
 priv fn dotted(s: str) -> str { if s == "" { "" } else { " · $s" } }
@@ -243,14 +250,16 @@ priv fn index(root: str, kept: std.sync.Shared<std.sync.Mutex<Vec<Card>>>) -> st
     let cards: Vec<Card> = []
     for r in std.sys.Fs.list(root)? {
         if !safe(r.name) || !(r.kind is .Dir) { continue }
-        let stamp = modified("$root/${r.name}")
+        // A run that prepares its images has no job folder yet.
+        let mark = preparing_file("$root/${r.name}")
+        let stamp = std.num.max(modified("$root/${r.name}"), modified(mark))
         let jobs = 0u64
         for j in std.sys.Fs.list("$root/${r.name}")? {
             if j.name.starts_with(".") || !j.name.contains("-s") || !(j.kind is .Dir) { continue }
             jobs += 1
             stamp = std.num.max(stamp, modified("$root/${r.name}/${j.name}"))
         }
-        if jobs == 0 { continue }
+        if jobs == 0 && !std.sys.Fs.exists(mark)? { continue }
         let old = std.sync.Shared.with_mutex(kept, { cs => cs.find({ c => c.run == r.name && c.stamp == stamp }) })
         if old is .Some(c) { cards.push(c.clone()); continue }
         let made = card(root, r.name, stamp)?
@@ -383,7 +392,8 @@ priv fn run_page(root: str, run: str) -> str needs { std.sys.Fs, std.sys.Clock }
     let arms: Vec<str> = []
     let tasks: Vec<str> = []
     let samples: Vec<str> = []
-    let live = false
+    let waits = preparing("$root/$run")
+    let live = waits != ""
     for r in all {
         if !arms.contains(r.arm) { arms.push(r.arm.clone()) }
         if !tasks.contains(r.task) { tasks.push(r.task.clone()) }
@@ -392,7 +402,13 @@ priv fn run_page(root: str, run: str) -> str needs { std.sys.Fs, std.sys.Clock }
     }
     tasks.sort()
     samples.sort()
-    let body = "<nav><a href=\"/\">Runs</a></nav><h1>${esc(run)}</h1><p class=\"dim\">${count(tasks.len(), "task")}, ${count(arms.len(), "arm")}, ${count(samples.len(), "sample")}${dotted(ran_for(all))}</p><div class=\"scroll\"><table><tr><th>Task</th>"
+    let body = "<nav><a href=\"/\">Runs</a></nav><h1>${esc(run)}</h1>"
+    if waits != "" { body.push("<p>${pill("running", "preparing images, $waits")}</p>") }
+    if all.len() == 0 {
+        if waits == "" { body.push("<p class=\"dim\">Stopped before its first trial.</p>") }
+        return page(run, live, body)
+    }
+    body.push("<p class=\"dim\">${count(tasks.len(), "task")}, ${count(arms.len(), "arm")}, ${count(samples.len(), "sample")}${dotted(ran_for(all))}</p><div class=\"scroll\"><table><tr><th>Task</th>")
     for a in arms { body.push("<th>${esc(a)}</th>") }
     body.push("</tr>")
     for t in tasks {

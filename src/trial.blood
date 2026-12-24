@@ -71,9 +71,22 @@ priv fn tail(s: str, n: u64) -> str {
     s[s.floor_char_boundary(s.len() - n)..s.len()].clone()
 }
 
+priv fn has_image(name: str) -> bool needs { std.sys.Process } { sh(["docker", "image", "inspect", name.clone()], 60).code == 0 }
+
+/// The file of a run folder that names the image being prepared. `view` reads it.
+pub fn preparing_file(root: str) -> str { "$root/preparing.txt" }
+
+priv fn announce(root: str, task: str, place: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let _ = try std.sys.Stdio.write_out(std.bytes.of_str("preparing $task ($place)\n"))
+    std.sys.write_text(preparing_file(root), "$place: $task")?
+}
+
+pub fn prepared(root: str) needs { std.sys.Fs } { std.sys.Fs.remove(preparing_file(root)) catch { std.sys.IoError { .. } => () } }
+
 /// The image a task starts from, agent included. The job's own compose files may already name
-/// one; it is used as it is when it holds the right OpenCode.
-pub fn prepare(job: Job, task: Task, scratch: str) -> str needs { std.sys.Process, std.sys.Fs } fails { Bad, std.sys.IoError } {
+/// one; it is used as it is when it holds the right OpenCode. `place` is "3 of 4", said when
+/// there is something to wait for.
+pub fn prepare(job: Job, task: Task, scratch: str, root: str, place: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { Bad, std.sys.IoError } {
     let image = task.image.clone()
     if job.compose.len() > 0 {
         std.sys.write_text("$scratch/base.json", obj(["services", obj(["main", obj(["image", q(image)])])]))?
@@ -86,11 +99,15 @@ pub fn prepare(job: Job, task: Task, scratch: str) -> str needs { std.sys.Proces
         if r.code != 0 { fail Bad { why: "docker compose config: ${tail(r.out, 600)}" } }
         image = r.out.trim().clone()
     }
+    let ready = "pearl/${task.image.replace(":", "-")}:${job.version}"
+    let made = has_image(ready)
+    // The probe downloads an image that is not here, and that is a wait too.
+    let absent = !made && !has_image(image)
+    if absent { announce(root, task.name, place)? }
     let probe = sh(["docker", "run", "--rm", "--entrypoint", BIN, image.clone(), "--version"], 120)
     if probe.code == 0 && probe.out.contains(job.version) { return image }
-
-    let ready = "pearl/${task.image.replace(":", "-")}:${job.version}"
-    if sh(["docker", "image", "inspect", ready.clone()], 60).code == 0 { return ready }
+    if made { return ready }
+    if !absent { announce(root, task.name, place)? }
     std.sys.Fs.make_dir_all("$scratch/build")?
     std.sys.write_text("$scratch/build/Dockerfile", DOCKERFILE)?
     let built = sh(["docker", "build", "-q", "-t", ready.clone(), "--build-arg", "BASE=${task.image}", "--build-arg", "OPENCODE=${job.version}", "$scratch/build"], 1800)
