@@ -94,7 +94,7 @@ video/render.sh video/pearl.mp4      # about 90 seconds, needs ffmpeg
 ```
 
 `video/src/film.blood` writes raw frames, six processes draw a part each, ffmpeg encodes.
-GitHub only plays a video it hosts. After a new render, make a copy under 10 MB, drop it in the text box of a new issue, and put the `user-attachments` address it gives alone on its line in the README.
+GitHub only plays a video it hosts. After a new render, run `video/github.sh pearl.mp4`, drop the result in the text box of a new issue, and put the `user-attachments` address it gives alone on its line in the README.
 `video/src/shots.blood` films the pages of `pearl view`: each page is drawn flat, then seen by a camera in perspective.
 The run and its deltas come from `video/run.tsv`, copied from the page of a finished run. The trial with two sub-agents is real too, and so is the failure `pearl debug` shows, shortened; the `opencode.json` is an example.
 The timings come from `bench/overhead.jsonl`, except the 181 seconds of the second scene: the median of 87 real trials.

@@ -3,7 +3,7 @@
 Runs [Harbor](https://pypi.org/project/harbor/) tasks with [OpenCode](https://opencode.ai).
 Written in [Blood](https://github.com/anomalyco/blood). Pearl, Harbor.
 
-https://github.com/user-attachments/assets/258b73af-6a5b-441f-ac51-0b76d7885630
+https://github.com/user-attachments/assets/e62049c3-a250-46c4-8222-5cfaed884f03
 
 Harbor benchmarks coding agents: a container, a task, the agent, then hidden tests.
 pearl reads the job files Harbor reads and writes the result folders Harbor writes.
