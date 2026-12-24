@@ -3,7 +3,10 @@
 Runs [Harbor](https://pypi.org/project/harbor/) tasks with [OpenCode](https://opencode.ai).
 Written in [Blood](https://github.com/anomalyco/blood). Pearl, Harbor.
 
-It reads the job files Harbor reads and writes the result folders Harbor writes.
+[![pearl: 8.7 times less waiting around each trial, 1.7 times when Harbor gets the same image](video/poster.png)](video/pearl.mp4)
+
+Harbor benchmarks coding agents: a container, a task, the agent, then hidden tests.
+pearl reads the job files Harbor reads and writes the result folders Harbor writes.
 It replaces `harbor run` for one agent, `opencode-v2`, on Docker.
 Harbor itself is only needed to download the tasks.
 
@@ -17,6 +20,118 @@ Harbor itself is only needed to download the tasks.
 | A test script that cannot download its tools writes 0 | The tests alone run again, up to three times |
 | The provider goes down and every trial left fails | The run stops after six provider failures in a row |
 | Several arms mean several runs | One queue runs the arms side by side, so a slow hour hits them all |
+
+## Install
+
+You need [Blood 0.0.20](https://github.com/anomalyco/blood#get-started), clang 16 or later, and Docker with Compose.
+
+```bash
+git clone https://github.com/vasilvestre/pearl && cd pearl
+blood build pearl.main -o ./pearl
+```
+
+There is no prebuilt binary. Put `./pearl` on your `PATH` if you want to call it from anywhere.
+
+Your coding agent can learn pearl too:
+
+```bash
+npx skills add vasilvestre/pearl
+```
+
+## Quick start
+
+Download a task with Harbor:
+
+```bash
+harbor download terminal-bench/sparql-university --cache
+```
+
+Write a job, here `bare.json`. A job written for `harbor run` works too, within the [limits](#limits):
+
+```json
+{
+  "job_name": "bare",
+  "agents": [{
+    "name": "opencode-v2",
+    "model_name": "my-provider/my-model",
+    "kwargs": {
+      "version": "2.6.3",
+      "opencode_config": {
+        "providers": {
+          "my-provider": {
+            "package": "@opencode/ai/providers/openai-compatible",
+            "settings": { "baseURL": "https://api.example.com/v1", "apiKey": "{env:MY_API_KEY}" },
+            "models": { "my-model": { "name": "My model", "modelID": "my-model" } }
+          }
+        }
+      }
+    },
+    "env": { "MY_API_KEY": "${MY_API_KEY}" }
+  }],
+  "datasets": [{
+    "name": "terminal-bench/terminal-bench-2-1",
+    "task_names": ["terminal-bench/sparql-university"]
+  }]
+}
+```
+
+Then:
+
+```bash
+export MY_API_KEY=...
+pearl check bare.json
+pearl run bare.json --name first --samples 5 --slots 4
+pearl status jobs/first
+pearl view
+```
+
+`check` prepares the image of the first task, about two minutes, and asks the model one question.
+Pass several jobs to compare arms: `pearl run bare.json harness.json --name compare`.
+
+## Commands
+
+| Command | |
+| --- | --- |
+| `pearl check JOB.json...` | Ask each arm's model one question, run no trial |
+| `pearl run JOB.json...` | Run the trials. The same command again resumes the run |
+| `pearl status RUN_DIR` | One line per arm, finished or not |
+| `pearl view [DIR] [--port N]` | The runs under `DIR` as pages. Defaults: `jobs`, port 8791 |
+
+`check` and `run` take these options:
+
+| Option | Default | |
+| --- | --- | --- |
+| `--name` | `run` | Folder of the run |
+| `--samples` | 1 | Trials per task and arm |
+| `--slots` | 4 | Trials at the same time |
+| `--tasks a,b` | all | Only these tasks, by short name |
+| `--out` | the job's `jobs_dir`, else `jobs` | Where runs go |
+
+A trial lands in `<out>/<name>/<arm>-s<sample>/<task>__1/`.
+The arm is the job's `BENCH_ARM`, or its `job_name`.
+Paths inside a job are relative to the folder you run pearl from.
+
+## See what the agent did
+
+`pearl view` serves pages on `127.0.0.1` and nowhere else.
+
+- The home page: every run, its state, its score per arm, and when it was last active.
+- The run: every task, arm and sample, with what passed, failed, runs or has not started.
+- The trial: agent, model, OpenCode version, time, tokens, cost, and why it ended that way.
+- The transcript: each message, tool call and result. It follows a pearl trial while it runs.
+- Sub-agents: each session on its own, with its agent, tokens and cost, once the agent is done.
+- The output of the tests, the skills, and `opencode.json` with its secrets hidden.
+
+It reads runs made by `harbor run` too, when their folders are named `<arm>-s<sample>`.
+Harbor copies the log out when the trial ends, so those trials have no live transcript.
+
+Harbor has its own viewer, `harbor view`, and it covers every agent.
+It shows the trajectory of a trial once it has ended.
+Its agent log tab reads `command-*/stdout.txt`, which `opencode-v2` does not write, so it stays empty here.
+
+Only the configuration is filtered.
+The transcript and the tests show what the agent printed, secrets included if it printed any.
+Read a page before you share it.
 
 ## Is it faster?
 
@@ -41,36 +156,15 @@ The rows are in `bench/overhead.jsonl`. To measure again, prepare the image with
 python3 bench/overhead.py 5 out.jsonl
 ```
 
-## Use
-
-```bash
-harbor download terminal-bench/sparql-university --cache
-pearl check bare.json harness.json
-pearl run bare.json harness.json --name baseline --samples 5 --slots 8
-pearl status jobs/baseline
-```
-
-`status` also reads runs made by `harbor run`, when their folders are named `<arm>-s<sample>`.
-
-| Option | Default | |
-| --- | --- | --- |
-| `--name` | `run` | Folder of the run. The same command again resumes it |
-| `--samples` | 1 | Trials per task and arm |
-| `--slots` | 4 | Trials at the same time |
-| `--tasks a,b` | all | Only these tasks |
-| `--out` | the job's `jobs_dir`, else `jobs` | Where runs go |
-
-A trial lands in `<out>/<name>/<arm>-s<sample>/<task>__1/`.
-The arm is the job's `BENCH_ARM`, or its `job_name`.
-Paths inside a job are relative to the folder you run pearl from.
-
 ## Outcomes
 
 `pass`, `fail`, `timeout` and `agent-error` are scored.
 `provider` and `infra` say nothing about the agent: pearl tries the trial three times, then leaves it out of the score.
 Abandoned tries stay in `.retries/`.
-Output tokens include reasoning. Tokens of sub-agent sessions are not counted.
 The rules are in `src/verdict.blood`, with their tests next to it.
+
+Output tokens include reasoning.
+`result.json` and `pearl status` count the main session only. The trial page of `pearl view` adds the sub-agents.
 
 ## Limits
 
@@ -85,18 +179,16 @@ Secrets are written `"KEY": "${KEY}"` in a job.
 pearl passes them by name, so they reach neither a command line nor a file of its own.
 The agent can still print them: read a log before you publish it.
 
-## Build
+## Contributing
 
-Needs Blood 0.0.20, clang 16 or later, and Docker with Compose.
+Pull requests must be written by an AI. Really: [CONTRIBUTING.md](CONTRIBUTING.md).
+Issues are open to everyone.
 
-```bash
-blood test
-blood build pearl.main -o ./pearl
-```
-
-## Video
+## Credits
 
 `video/pearl.mp4` is drawn frame by frame by `video/src/film.blood`, glow included. ffmpeg only encodes it.
-Its timings are read from `bench/overhead.jsonl`. `video/render.sh OUT.mp4` renders it again in about 40 seconds.
+Its timings are read from `bench/overhead.jsonl`.
 The logo is Blood's (MIT), the fonts are Libre Caslon Condensed and OpenMono (OFL).
-pearl is not an official Blood project.
+
+pearl is not an official Blood project, nor a Harbor or OpenCode one.
+[MIT](LICENSE).
