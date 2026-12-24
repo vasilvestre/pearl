@@ -2,7 +2,7 @@
 namespace pearl
 
 /// One trial of a run, Harbor's or pearl's.
-pub struct Row { arm: str, sample: str, task: str, job: str, trial: str, outcome: str, why: str, seconds: u64, tokens: u64, last: i64, cost: f64 = 0.0 }
+pub struct Row { arm: str, sample: str, task: str, job: str, trial: str, outcome: str, why: str, seconds: u64, tokens: u64, last: i64, cost: f64 = 0.0, tools: u64 = 0, rate: f64 = 0.0 }
 
 /// A trial nothing wrote to for this long was interrupted. The longest command an agent may run
 /// without a word is shorter.
@@ -96,9 +96,10 @@ header{max-width:1200px;margin:0 auto;padding:18px 20px 0;display:flex;align-ite
 .run{display:block;text-decoration:none;border:1px solid var(--line);background:var(--card);padding:16px 18px;margin:0 0 14px}.run:hover{border-color:var(--red);color:inherit}.run.live{border-left:3px solid var(--red)}
 .top{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px}.top b{font-size:18px;overflow-wrap:anywhere}.top .pill{margin:0}.top .when{margin-left:auto}.run p{margin:6px 0 0;overflow-wrap:anywhere}.run .arms span{margin-right:22px;display:inline-block}
 .bar{display:flex;gap:2px;height:14px;margin:12px 0 8px}.bar i{min-width:3px;border:1px solid}.bar .pass{background:#f2f2f2}.bar .bad{background:var(--blood);border-color:var(--blood)}.bar .running{background:repeating-linear-gradient(90deg,var(--red) 0 3px,transparent 3px 7px)}.bar .infra{background:repeating-linear-gradient(135deg,#777 0 2px,transparent 2px 6px);border:1px solid #777}.bar .todo{border:1px dashed #554}
-.vs{border:1px solid var(--line);background:var(--card);padding:4px 18px 14px;margin:0 0 14px}.vs h3{margin:14px 0 10px;font-size:18px}.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:16px 24px;margin:0 0 14px}
+.vs{border:1px solid var(--line);background:var(--card);padding:4px 18px 14px;margin:0 0 14px}.vs h3{margin:14px 0 10px;font-size:18px}.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:16px 24px;margin:0 0 14px}
 .figs b{display:block;font:700 52px/1 "Libre Caslon Condensed","Times New Roman",serif}.figs .more b{color:var(--red)}.figs span{display:block;color:var(--dim);font-size:13px}
 .d td{padding:5px 14px 5px 0;white-space:nowrap}.axis{display:inline-block;position:relative;width:200px;height:12px;margin-right:12px;vertical-align:middle;background:linear-gradient(90deg,transparent calc(50% - .5px),#8a8080 0 calc(50% + .5px),transparent 0)}.axis i{position:absolute;top:0;bottom:0}.axis .less{right:50%;background:#f2f2f2}.axis .more{left:50%;background:var(--blood)}
+.track{display:inline-block;width:180px;height:12px;margin-right:12px;vertical-align:middle;background:#1c1616}.track i{display:block;height:100%;background:var(--red)}
 .done{border-color:#f2f2f2}@media(max-width:600px){header{padding:14px 14px 0}.top .when{margin-left:0;width:100%}.session.child{margin-left:0}main{padding:18px 14px 60px}}
 """
 
@@ -135,6 +136,11 @@ priv fn thousands(n: u64) -> str { if n < 1000 { "$n" } else { "${n / 1000}k" } 
 priv fn clock(ms: i64) -> str {
     let s = std.num.max(ms / 1000, 0)
     "${s / 60}:${if s % 60 < 10 { "0" } else { "" }}${s % 60}"
+}
+
+priv fn tenths(x: f64) -> str {
+    let n = (x * 10.0 + 0.5).to_u64()
+    if n >= 1000 { "${(n + 5) / 10}" } else { "${n / 10}.${n % 10}" }
 }
 
 /// A cost is a few tenths of a cent: four decimals.
@@ -249,12 +255,12 @@ priv fn middle(xs: Vec<f64>) -> f64 {
 
 priv fn is_scored(r: Row) -> bool { r.outcome == "pass" || r.outcome == "fail" || r.outcome == "timeout" || r.outcome == "agent-error" }
 
-/// `what` is time, tokens or cost. Zero when the arm has no scored trial of the task.
+/// `what` is time, tokens, cost, tools or rate. Zero when the arm has no scored trial of the task.
 pub fn typical(all: Vec<Row>, arm: str, task: str, what: str) -> f64 {
     let xs: Vec<f64> = []
     for r in all {
         if r.arm == arm && r.task == task && is_scored(r) {
-            xs.push(if what == "time" { r.seconds.to_f64() } else if what == "tokens" { r.tokens.to_f64() } else { r.cost })
+            xs.push(if what == "time" { r.seconds.to_f64() } else if what == "tokens" { r.tokens.to_f64() } else if what == "tools" { r.tools.to_f64() } else if what == "rate" { r.rate } else { r.cost })
         }
     }
     middle(xs)
@@ -303,10 +309,13 @@ priv fn versus(all: Vec<Row>, arms: Vec<str>, tasks: Vec<str>) -> str {
         // Points, not percent: 50% to 60% is ten points.
         let shown = percent(points / 100.0).replace("%", "")
         out.push("<div><b>$shown</b> points passed<span>${a.pass}/${a.scored} against ${b.pass}/${b.scored}. ${if differs(a, b) { "More than luck." } else { "Too close to call." }}</span></div>")
-        for (what, name, less) in [("time", "agent time", "faster"), ("tokens", "tokens", "lighter"), ("cost", "cost", "cheaper")] {
+        for (what, name, less) in [("time", "agent time", "faster"), ("tokens", "tokens", "lighter"), ("cost", "cost", "cheaper"), ("tools", "tool calls", "fewer"), ("rate", "tokens a second", "faster")] {
             let d = against(all, base, arm, tasks, what)
             if d.tasks == 0 { continue }
-            out.push("<div class=\"${if d.ratio > 1.0 { "more" } else { "less" }}\"><b>${percent(d.ratio)}</b> $name<span>$less on ${d.lower} of ${d.tasks} tasks</span></div>")
+            // Of these, only speed is better when it is higher.
+            let up = what == "rate"
+            let better = if up { d.tasks - d.lower } else { d.lower }
+            out.push("<div class=\"${if (d.ratio > 1.0) != up { "more" } else { "less" }}\"><b>${percent(d.ratio)}</b> $name<span>$less on $better of ${d.tasks} tasks</span></div>")
         }
         out.push("</div><div class=\"scroll\"><table class=\"d\"><tr><th>Task</th><th>Agent time</th><th>Tokens</th></tr>")
         for t in tasks {
@@ -331,7 +340,7 @@ priv fn run_page(root: str, run: str) -> str needs { std.sys.Fs, std.sys.Clock }
     let all = rows("$root/$run")?
     for i in 0..all.len() {
         let db = "$root/$run/${all[i].job}/${all[i].trial}/agent/opencode-v2/xdg-data/opencode/opencode.db"
-        if is_scored(all[i]) { try { let (tokens, cost) = spent(db)?; all[i].tokens = tokens; all[i].cost = cost } catch { _ => () } }
+        if is_scored(all[i]) { try { let s = spent(db)?; all[i].tokens = s.tokens; all[i].cost = s.cost; all[i].tools = s.tools; all[i].rate = s.rate } catch { _ => () } }
     }
     let arms: Vec<str> = []
     let tasks: Vec<str> = []
@@ -367,16 +376,54 @@ priv fn run_page(root: str, run: str) -> str needs { std.sys.Fs, std.sys.Clock }
     }
     body.push("</table></div>")
     if arms.len() > 1 { body.push(versus(all, arms, tasks)) }
-    body.push("<h2>By arm</h2><div class=\"scroll\"><table><tr><th>Arm</th><th>Pass</th><th>Not scored</th><th>Unfinished</th><th>Median agent time</th><th>Median tokens</th></tr>")
+    body.push("<h2>By arm</h2><div class=\"scroll\"><table><tr><th>Arm</th><th>Pass</th><th>Not scored</th><th>Unfinished</th><th>Median agent time</th><th>Median tokens</th><th>Median tool calls</th><th>Tokens a second</th></tr>")
     for a in arms {
         let t = tally(all, a)
-        body.push("<tr><td>${esc(a)}</td><td>${t.pass}/${t.scored}</td><td>${t.dropped}</td><td>${t.open}</td><td>${clock(median(t.secs).to_i64() * 1000)}</td><td>${thousands(median(t.tokens))}</td></tr>")
+        let tools: Vec<u64> = []
+        let rates: Vec<f64> = []
+        for r in all { if r.arm == a && is_scored(r) { tools.push(r.tools); if r.rate > 0.0 { rates.push(r.rate) } } }
+        body.push("<tr><td>${esc(a)}</td><td>${t.pass}/${t.scored}</td><td>${t.dropped}</td><td>${t.open}</td><td>${clock(median(t.secs).to_i64() * 1000)}</td><td>${thousands(median(t.tokens))}</td><td>${median(tools)}</td><td>${tenths(middle(rates))}</td></tr>")
     }
     body.push("</table></div><p class=\"dim\">Provider and infra trials are not scored: they say nothing about the agent.</p>")
     page(run, live, body)
 }
 
 priv const SHOWN: u64 = 20000
+
+/// A length of time, precise when it is short.
+priv fn brief(ms: i64) -> str { if ms < 60_000 { "${tenths(ms.to_f64() / 1000.0)} s" } else { clock(ms) } }
+
+priv struct Used { name: str, calls: u64, failed: u64, ms: i64 }
+
+/// The tools of every session, the one that took the longest first.
+priv fn tools_used(sessions: Vec<Session>) -> Vec<Used> {
+    let out: Vec<Used> = []
+    for s in sessions {
+        for x in s.steps {
+            if x.kind != "tool" { continue }
+            let name = x.title.split("  ")[0].clone()
+            let at = out.len()
+            for i in 0..out.len() { if out[i].name == name { at = i } }
+            if at == out.len() { out.push(Used { name, calls: 0, failed: 0, ms: 0 }) }
+            out[at].calls += 1
+            out[at].ms += x.ms
+            if x.status == "error" { out[at].failed += 1 }
+        }
+    }
+    out.sort_by { (a: Used, b: Used) -> std.Ordering => b.ms.cmp(a.ms) }
+    out
+}
+
+priv fn tools_html(used: Vec<Used>) -> str {
+    if used.len() == 0 { return "" }
+    let most = std.num.max(used[0].ms, 1)
+    let out = "<h2>Tools</h2><div class=\"scroll\"><table class=\"d\"><tr><th>Tool</th><th>Calls</th><th>Failed</th><th>Time</th></tr>"
+    for u in used {
+        out.push("<tr><td>${esc(u.name)}</td><td>${u.calls}</td><td${if u.failed > 0 { " class=\"bad\"" } else { "" }}>${u.failed}</td><td><span class=\"track\"><i style=\"width:${u.ms * 100 / most}%\"></i></span>${brief(u.ms)}</td></tr>")
+    }
+    out.push("</table></div><p class=\"dim\">A call that starts a sub-agent lasts as long as the sub-agent, whose own calls are counted too.</p>")
+    out
+}
 
 priv fn block(s: str) -> str {
     let cut = if s.len() > SHOWN { "${s[0..s.floor_char_boundary(SHOWN / 2)]}\n\n… ${s.len() - SHOWN} bytes left out …\n\n${tail(s, SHOWN / 2)}" } else { s.clone() }
@@ -389,7 +436,7 @@ priv fn step_html(s: Step, id: str, start: i64) -> str {
         let title = s.title.lines()[0].clone()
         if title.len() > 160 { title = "${title[0..title.floor_char_boundary(160)]}…" }
         let state = if s.status == "completed" { "" } else { " <span class=\"bad\">${esc(s.status)}</span>" }
-        return "<details id=\"$id\"><summary>$at ${esc(title)}$state</summary>${block(s.input)}${if s.output == "" { "" } else { block(s.output) }}</details>"
+        return "<details id=\"$id\"><summary>$at ${esc(title)}$state${if s.ms >= 1000 { " <span class=\"dim\">${brief(s.ms)}</span>" } else { "" }}</summary>${block(s.input)}${if s.output == "" { "" } else { block(s.output) }}</details>"
     }
     if s.kind == "prompt" || s.kind == "reasoning" { return "<details id=\"$id\"><summary>$at <span class=\"dim\">${s.kind}</span></summary>${block(s.output)}</details>" }
     "<div class=\"step${if s.kind == "text" { "" } else { " bad" }}\">$at${if s.kind == "text" { "" } else { " ${esc(s.kind)}" }}<pre>${esc(s.output)}</pre></div>"
@@ -447,8 +494,29 @@ priv fn trial_page(root: str, run: str, job: str, trial: str) -> str needs { std
         body.push("<div>${fact("Agent time", clock(last - first))}</div>")
         body.push("<div>${fact("Tokens", "${thousands(input)} in (${thousands(cached)} cached), ${thousands(output)} out")}</div>")
         if whole_ { body.push("<div>${fact("Cost", if cost > 0.0 { dollars(cost) } else { "no price known" })}</div>") }
+        let used = tools_used(sessions)
+        let calls = 0u64
+        let failed = 0u64
+        for u in used { calls += u.calls; failed += u.failed }
+        body.push("<div>${fact("Tool calls", "$calls${if failed > 0 { ", $failed failed" } else { "" }}")}</div>")
+        let pace = Pace {}
+        for s in sessions {
+            pace.requests += s.pace.requests
+            pace.model_ms += s.pace.model_ms
+            pace.written += s.pace.written
+            pace.context = std.num.max(pace.context, s.pace.context)
+            for w in s.pace.waits { pace.waits.push(w) }
+        }
+        if pace.requests > 0 {
+            body.push("<div>${fact("Waiting for the model", "${brief(pace.model_ms)}, ${pace.requests} requests")}</div>")
+            body.push("<div>${fact("Speed", "${tenths(pace.rate())} tokens/s")}</div>")
+            body.push("<div>${fact("First visible token", "${brief(median(pace.waits).to_i64())}, median")}</div>")
+            body.push("<div>${fact("Largest context", "${thousands(pace.context)} tokens")}</div>")
+        }
     }
-    body.push("</dl><h2>What the agent did</h2>")
+    body.push("</dl>")
+    body.push(tools_html(tools_used(sessions)))
+    body.push("<h2>What the agent did</h2>")
     if sessions.len() == 0 {
         body.push(if outcome != "running" { "<p>The agent left no log.</p>" }
             else if text(made, "runner") == "pearl" { "<p>Nothing yet. The container starts first.</p>" }

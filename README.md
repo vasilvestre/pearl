@@ -23,7 +23,14 @@ Harbor itself is only needed to download the tasks.
 
 ## Install
 
-You need [Blood 0.0.20](https://github.com/anomalyco/blood#get-started), clang 16 or later, and Docker with Compose.
+You need Docker with Compose. The [releases](https://github.com/vasilvestre/pearl/releases) have a binary for
+Linux x64, Linux arm64 and macOS arm64. The Linux ones are static, so any distribution runs them.
+
+```bash
+curl -fsSL https://github.com/vasilvestre/pearl/releases/latest/download/pearl-linux-x64.tar.gz | tar -xz pearl
+```
+
+Or build it, with [Blood 0.0.20](https://github.com/anomalyco/blood#get-started) and clang 16 or later:
 
 ```bash
 git clone https://github.com/vasilvestre/pearl && cd pearl
@@ -31,7 +38,7 @@ blood pkg fetch
 blood build pearl.main -o ./pearl
 ```
 
-There is no prebuilt binary. Put `./pearl` on your `PATH` if you want to call it from anywhere.
+Put `./pearl` on your `PATH` if you want to call it from anywhere.
 
 Your coding agent can learn pearl too:
 
@@ -118,8 +125,9 @@ Paths inside a job are relative to the folder you run pearl from.
 
 - The home page: every run, its state, its score per arm, and when it was last active.
 - The run: every task, arm and sample, with what passed, failed, runs or has not started.
-- The arms against each other: points passed, agent time, tokens and cost, task by task, and whether the gap in passes is more than luck.
+- The arms against each other: points passed, agent time, tokens, cost, tool calls and tokens a second, task by task, and whether the gap in passes is more than luck.
 - The trial: agent, model, OpenCode version, time, tokens, cost, and why it ended that way.
+- How fast it went: tokens a second, wait before the first visible token, largest context, and each tool with its calls, failures and time.
 - The transcript: each message, tool call and result. It follows a pearl trial while it runs.
 - Sub-agents: each session on its own, with its agent, tokens and cost, once the agent is done.
 - The output of the tests, the skills, and `opencode.json` with its secrets hidden.
@@ -166,6 +174,8 @@ Abandoned tries stay in `.retries/`.
 The rules are in `src/verdict.blood`, with their tests next to it.
 
 Output tokens include reasoning.
+Tokens a second cover the whole request, thinking included. They need OpenCode's database, so they show once the agent is done.
+
 `result.json` and `pearl status` count the main session only. The pages of a run and of a trial in `pearl view` add the sub-agents.
 
 ## Limits

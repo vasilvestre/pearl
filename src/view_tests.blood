@@ -91,3 +91,11 @@ test "an arm is compared task by task, on what both sides scored" {
     assert !differs(Tally { pass: 28, scored: 28 }, Tally { pass: 27, scored: 28 })
     assert differs(Tally { pass: 28, scored: 28 }, Tally { pass: 14, scored: 28 })
 }
+
+test "speed counts the whole request, hidden thinking included" {
+    let p = Pace {}
+    Pace.add(mut p, json(r#"{"time":{"created":1000,"firstToken":4000,"streamed":5000},"tokens":{"input":10,"output":100,"reasoning":300,"cache":{"read":90,"write":0}}}"#))
+    Pace.add(mut p, json(r#"{"time":{"created":9000}}"#))
+    assert p.requests == 1 && p.rate() == 100.0 && p.context == 100 && p.waits[0] == 3000
+    assert Pace {}.rate() == 0.0
+}

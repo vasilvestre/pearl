@@ -3,7 +3,7 @@
 /// which covers the main session, stands in for it.
 namespace pearl
 
-pub struct Step { at: i64, kind: str, title: str, input: str, output: str, status: str }
+pub struct Step { at: i64, kind: str, title: str, input: str, output: str, status: str, ms: i64 = 0 }
 
 pub struct Session {
     id: str,
@@ -18,6 +18,40 @@ pub struct Session {
     cached: u64,
     output: u64,
     steps: Vec<Step>,
+    pace: Pace = Pace {},
+}
+
+/// How the model answered. Only OpenCode's database has the times.
+pub struct Pace {
+    requests: u64 = 0,
+    /// Milliseconds spent waiting for the model, and the tokens it wrote meanwhile.
+    model_ms: i64 = 0,
+    written: u64 = 0,
+    /// Milliseconds before each answer began to show.
+    waits: Vec<u64> = [],
+    /// The most tokens sent in one request.
+    context: u64 = 0,
+}
+
+/// Tokens a second, over the whole request. Counting from the first token would flatter: many
+/// models think before it, out of sight, and those tokens are in the total.
+pub fn Pace.rate(p: Pace) -> f64 {
+    if p.model_ms <= 0 { 0.0 } else { p.written.to_f64() * 1000.0 / p.model_ms.to_f64() }
+}
+
+pub fn Pace.add(mut p: Pace, answer: std.json.Value) {
+    let time = field(answer, ["time"])
+    let t = field(answer, ["tokens"])
+    let made = field(time, ["created"]).as_i64() ?? 0
+    let over = field(time, ["streamed"]).as_i64() ?? 0
+    if made == 0 || over <= made || t.is_null() { return }
+    p.requests += 1
+    p.model_ms += over - made
+    p.written += number(t, "output") + number(t, "reasoning")
+    let cache = field(t, ["cache"])
+    p.context = std.num.max(p.context, number(t, "input") + number(cache, "read") + number(cache, "write"))
+    let first = field(time, ["firstToken"]).as_i64() ?? 0
+    if first >= made { p.waits.push((first - made).to_u64()) }
 }
 
 priv fn cell(r: bsqlite.OutRow, i: u64) -> str {
@@ -42,7 +76,14 @@ priv fn gist(input: std.json.Value) -> str {
     ""
 }
 
-priv fn tool_step(at: i64, name: str, state: std.json.Value) -> Step {
+/// How long a tool ran, from either of the two shapes OpenCode writes.
+priv fn lasted(time: std.json.Value) -> i64 {
+    let from_ = field(time, ["ran"]).as_i64() ?? field(time, ["start"]).as_i64() ?? 0
+    let to = field(time, ["completed"]).as_i64() ?? field(time, ["end"]).as_i64() ?? 0
+    if from_ > 0 && to > from_ { to - from_ } else { 0 }
+}
+
+priv fn tool_step(at: i64, name: str, state: std.json.Value, time: std.json.Value) -> Step {
     let input = field(state, ["input"])
     let output = text(state, "output")
     if output == "" {
@@ -51,7 +92,7 @@ priv fn tool_step(at: i64, name: str, state: std.json.Value) -> Step {
     }
     let error = field(state, ["error"])
     if !error.is_null() { output = error.as_str() ?? text(error, "message") }
-    Step { at, kind: "tool", title: "$name  ${gist(input)}", input: pretty(input, "", 0, false), output, status: text(state, "status") }
+    Step { at, kind: "tool", title: "$name  ${gist(input)}", input: pretty(input, "", 0, false), output, status: text(state, "status"), ms: lasted(time) }
 }
 
 priv fn plain(at: i64, kind: str, body: str) -> Step {
@@ -84,6 +125,7 @@ pub fn sessions_from_db(path: str) -> Vec<Session> needs { std.sys.Fs } fails { 
             let kind = cell(r, 1)
             if kind == "user" { out[i].steps.push(plain(whole(r, 2), "prompt", text(data, "text"))) }
             if kind == "assistant" && out[i].agent == "" { out[i].agent = text(data, "agent") }
+            if kind == "assistant" { Pace.add(mut out[i].pace, data) }
             let error = field(data, ["error"])
             if !error.is_null() { out[i].steps.push(plain(whole(r, 2), "error", "${text(error, "type")}: ${text(error, "message")}")) }
         }
@@ -94,7 +136,7 @@ pub fn sessions_from_db(path: str) -> Vec<Session> needs { std.sys.Fs } fails { 
             if out[i].id != cell(r, 0) { continue }
             let data = json(cell(r, 3))
             let kind = cell(r, 1)
-            if kind == "tool" { out[i].steps.push(tool_step(whole(r, 2), text(data, "name"), field(data, ["state"]))) }
+            if kind == "tool" { out[i].steps.push(tool_step(whole(r, 2), text(data, "name"), field(data, ["state"]), field(data, ["time"]))) }
             // Some providers only send their reasoning encrypted: the text is then empty.
             else if text(data, "text").trim() != "" { out[i].steps.push(plain(whole(r, 2), kind, text(data, "text"))) }
         }
@@ -103,9 +145,11 @@ pub fn sessions_from_db(path: str) -> Vec<Session> needs { std.sys.Fs } fails { 
     out
 }
 
-/// Tokens and dollars of a whole trial, sub-agents included. Harbor's result files only count
-/// the main session, which makes an arm that delegates look cheap.
-pub fn spent(path: str) -> (u64, f64) needs { std.sys.Fs } fails { bsqlite.Error } {
+/// A whole trial, sub-agents included. Harbor's result files only count the main session, which
+/// makes an arm that delegates look cheap.
+pub struct Spent { tokens: u64, cost: f64, tools: u64, rate: f64 }
+
+pub fn spent(path: str) -> Spent needs { std.sys.Fs } fails { bsqlite.Error } {
     let db: bsqlite.Database = bsqlite.Database.open(path)?
     defer bsqlite.Database.close(move db)
     let rows: bsqlite.RowSet = db.query("SELECT tokens_input, tokens_cache_read, tokens_cache_write, tokens_output, tokens_reasoning, cost FROM session_v2")?
@@ -115,7 +159,11 @@ pub fn spent(path: str) -> (u64, f64) needs { std.sys.Fs } fails { bsqlite.Error
         for i in 0u64..5 { tokens += whole(r, i).to_u64() }
         cost += match r.vals[5] { .Real(f) => f, .Int(n) => n.to_f64(), _ => 0.0 }
     }
-    (tokens, cost)
+    let calls: bsqlite.RowSet = db.query("SELECT count(*) FROM session_part WHERE type = 'tool'")?
+    let answers: bsqlite.RowSet = db.query("SELECT data FROM session_message WHERE type = 'assistant'")?
+    let pace = Pace {}
+    for r in answers.rows { Pace.add(mut pace, json(cell(r, 0))) }
+    Spent { tokens, cost, tools: whole(calls.rows[0], 0).to_u64(), rate: pace.rate() }
 }
 
 /// The main session as the event stream tells it.
@@ -137,7 +185,7 @@ pub fn session_from_events(log: str, prompt: str) -> Session {
         s.ended = at
         let kind = text(v, "type")
         let part = field(v, ["part"])
-        if kind == "tool_use" { s.steps.push(tool_step(at, text(part, "tool"), field(part, ["state"]))) }
+        if kind == "tool_use" { s.steps.push(tool_step(at, text(part, "tool"), field(part, ["state"]), field(part, ["state", "time"]))) }
         else if (kind == "text" || kind == "reasoning") && text(part, "text").trim() != "" { s.steps.push(plain(at, kind, text(part, "text"))) }
         else if kind == "error" || kind == "retry" {
             let error = field(v, ["error"])
