@@ -25,6 +25,7 @@ Harbor itself is only needed to download the tasks.
 
 You need Docker with Compose. The [releases](https://github.com/vasilvestre/pearl/releases) have a binary for
 Linux x64, Linux arm64 and macOS arm64. The Linux ones are static, so any distribution runs them.
+The macOS one can reach the page later than the others. If it is not there yet, build pearl as below.
 
 ```bash
 curl -fsSL https://github.com/vasilvestre/pearl/releases/latest/download/pearl-linux-x64.tar.gz | tar -xz pearl

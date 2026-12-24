@@ -49,6 +49,7 @@ blood build pearl.main -o ./pearl    # about a minute
 
 Change `VERSION` in `src/pearl.blood`, commit, then push the tag `vX.Y.Z`. `release.yml` builds and tests three
 systems, checks that the binary says the tag's version, and publishes the archives.
+The macOS archive joins the release when GitHub finds a Mac. If it gives up, rerun the failed jobs of that run.
 Started by hand (`gh workflow run release`), it does all but publish.
 
 ## Verdicts
