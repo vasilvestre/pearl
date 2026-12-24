@@ -144,6 +144,22 @@ test "a cut text keeps its end and says so" {
     assert quoted("# Next\nrm") == "    # Next\n    rm\n"
 }
 
+test "speed describes the provider and never ranks an arm" {
+    let slow = a_row("bare", "t", "pass", 10)
+    slow.rate = 20.0
+    slow.wait = 4000
+    let fast = a_row("kit", "t", "pass", 10)
+    fast.rate = 60.0
+    fast.wait = 1500
+    let arms: Vec<str> = ["bare", "kit"]
+    let tasks: Vec<str> = ["t"]
+    let all: Vec<Row> = [slow, fast]
+    assert !versus(all, arms, tasks).contains("tokens a second")
+    let shown = provider(all, arms)
+    assert shown.contains("<td>bare</td><td>4.0 s</td><td>20.0</td>") && shown.contains("<td>kit</td><td>1.5 s</td><td>60.0</td>")
+    assert provider([a_row("bare", "t", "pass", 10)], ["bare"]) == ""
+}
+
 priv fn span_row(start: i64, end: i64, outcome: str) -> Row {
     let min: i64 = 60_000_000_000
     Row { arm: "a", sample: "1", task: "t", job: "a-s1", trial: "t__1", outcome: outcome.clone(), why: "", seconds: 0, tokens: 0, last: 0, start: start * min, end: end * min }

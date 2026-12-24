@@ -165,7 +165,8 @@ The content of a folder mounted with `"type": "bind"` is not checked.
 
 - The home page: every run, its state, its score per arm, and when it was last active.
 - The run: every task, arm and sample, with what passed, failed, runs or has not started.
-- The arms against each other: points passed, agent time, tokens, cost, tool calls and tokens a second, task by task, and whether the gap in passes is more than luck.
+- The arms against each other: points passed, agent time, tokens, cost and tool calls, task by task, and whether the gap in passes is more than luck.
+- The provider: wait before the first visible token and tokens a second, per arm. Not a score: it says whether the provider may explain a gap in time.
 - The trial: agent, model, OpenCode version, time, tokens, cost, and why it ended that way.
 - How fast it went: tokens a second, wait before the first visible token, largest context, and each tool with its calls, failures and time.
 - The transcript: each message, tool call and result. It follows a pearl trial while it runs.
