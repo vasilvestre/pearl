@@ -33,16 +33,7 @@ pub fn rows(run: str) -> Vec<Row> needs { std.sys.Fs, std.sys.Clock } fails { st
             if t.name.starts_with(".") || !(t.kind is .Dir) { continue }
             let dir = "$run/${j.name}/${t.name}"
             let r = json(read("$dir/result.json"))
-            let outcome = field(r, ["pearl", "outcome"]).as_str() ?? ""
-            let why = field(r, ["pearl", "why"]).as_str() ?? ""
-            if outcome == "" {
-                if field(r, ["finished_at"]).is_null() { outcome = if is_live(dir) { "running" } else { "interrupted" } }
-                else {
-                    let v = judge_harbor(dir, r)
-                    outcome = v.outcome.name()
-                    why = v.why.clone()
-                }
-            }
+            let (outcome, why) = ended_how(dir, r)
             out.push(Row {
                 arm: arm.clone(), sample: sample.clone(), task: t.name.split("__")[0].clone(), job: j.name.clone(), trial: t.name.clone(),
                 outcome, why, seconds: agent_seconds(r), last: last_write(dir),
@@ -336,12 +327,18 @@ priv fn versus(all: Vec<Row>, arms: Vec<str>, tasks: Vec<str>) -> str {
     out
 }
 
-priv fn run_page(root: str, run: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
-    let all = rows("$root/$run")?
+/// The rows of a run, with what the sub-agents used where OpenCode's database is readable.
+priv fn measured(run: str) -> Vec<Row> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let all = rows(run)?
     for i in 0..all.len() {
-        let db = "$root/$run/${all[i].job}/${all[i].trial}/agent/opencode-v2/xdg-data/opencode/opencode.db"
+        let db = "$run/${all[i].job}/${all[i].trial}/agent/opencode-v2/xdg-data/opencode/opencode.db"
         if is_scored(all[i]) { try { let s = spent(db)?; all[i].tokens = s.tokens; all[i].cost = s.cost; all[i].tools = s.tools; all[i].rate = s.rate } catch { _ => () } }
     }
+    all
+}
+
+priv fn run_page(root: str, run: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let all = measured("$root/$run")?
     let arms: Vec<str> = []
     let tasks: Vec<str> = []
     let samples: Vec<str> = []
@@ -444,29 +441,32 @@ priv fn step_html(s: Step, id: str, start: i64) -> str {
 
 priv fn fact(name: str, value: str) -> str { if value == "" { "" } else { "<dt>$name</dt><dd>${esc(value)}</dd>" } }
 
+/// The outcome of a trial and the reason, whoever ran it.
+priv fn ended_how(dir: str, r: std.json.Value) -> (str, str) needs { std.sys.Fs, std.sys.Clock } {
+    let outcome = field(r, ["pearl", "outcome"]).as_str() ?? ""
+    if outcome != "" { return (outcome, field(r, ["pearl", "why"]).as_str() ?? "") }
+    if field(r, ["finished_at"]).is_null() { return (if is_live(dir) { "running" } else { "interrupted" }, "") }
+    let v = judge_harbor(dir, r)
+    (v.outcome.name(), v.why.clone())
+}
+
+/// The sessions of a trial, and whether they are all there: the event stream only has the main one.
+priv fn transcript(dir: str) -> (Vec<Session>, bool) needs { std.sys.Fs } {
+    let sessions = try { sessions_from_db("$dir/agent/opencode-v2/xdg-data/opencode/opencode.db")? } catch { _ => Vec.new<Session>() }
+    if sessions.len() > 0 { return (sessions, true) }
+    let s = session_from_events(read("$dir/agent/opencode-v2.txt"), read("$dir/agent/instruction.md"))
+    if s.started > 0 { sessions.push(s) }
+    (sessions, false)
+}
+
 priv fn trial_page(root: str, run: str, job: str, trial: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let dir = "$root/$run/$job/$trial"
     let _ = std.sys.Fs.list(dir)?
     let r = json(read("$dir/result.json"))
     let made = json(read("$dir/config.json"))
-    let outcome = field(r, ["pearl", "outcome"]).as_str() ?? ""
-    let why = field(r, ["pearl", "why"]).as_str() ?? ""
-    if outcome == "" {
-        if field(r, ["finished_at"]).is_null() { outcome = if is_live(dir) { "running" } else { "interrupted" } }
-        else {
-            let v = judge_harbor(dir, r)
-            outcome = v.outcome.name()
-            why = v.why.clone()
-        }
-    }
+    let (outcome, why) = ended_how(dir, r)
     let data = "$dir/agent/opencode-v2"
-    let whole_ = true
-    let sessions = try { sessions_from_db("$data/xdg-data/opencode/opencode.db")? } catch { _ => Vec.new<Session>() }
-    if sessions.len() == 0 {
-        whole_ = false
-        let s = session_from_events(read("$dir/agent/opencode-v2.txt"), read("$dir/agent/instruction.md"))
-        if s.started > 0 { sessions.push(s) }
-    }
+    let (sessions, whole_) = transcript(dir)
     let agents: Vec<str> = []
     let input = 0u64
     let cached = 0u64

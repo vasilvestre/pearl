@@ -103,6 +103,7 @@ Pass several jobs to compare arms: `pearl run bare.json harness.json --name comp
 | `pearl check JOB.json...` | Ask each arm's model one question, run no trial |
 | `pearl run JOB.json...` | Run the trials. The same command again resumes the run |
 | `pearl status RUN_DIR` | One line per arm, finished or not |
+| `pearl debug DIR` | A run or one trial as short text, made for an agent |
 | `pearl view [DIR] [--port N]` | The runs under `DIR` as pages. Defaults: `jobs`, port 8791 |
 
 `check` and `run` take these options:
@@ -142,6 +143,19 @@ Its agent log tab reads `command-*/stdout.txt`, which `opencode-v2` does not wri
 Only the configuration is filtered.
 The transcript and the tests show what the agent printed, secrets included if it printed any.
 Read a page before you share it.
+
+## Let an agent debug it
+
+`pearl debug` prints what `view` shows as text, short enough for an agent to read whole.
+
+```bash
+pearl debug jobs/compare                              # the run: arms, failures, trials far from the usual
+pearl debug jobs/compare/bare-s1/sparql-university__1 # one trial: why, tools, failed calls, last steps, tests
+```
+
+A trial's report ends with the commands that say more: `--steps` lists every step, `--step 0.12` prints one in full,
+and `--config` prints `opencode.json` with its secrets hidden.
+With the [skill](#install), you can ask your agent to run a job, find what broke, change one thing and compare.
 
 ## Is it faster?
 
