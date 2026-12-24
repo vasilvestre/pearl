@@ -2,7 +2,7 @@
 namespace pearl
 
 /// One trial of a run, Harbor's or pearl's.
-pub struct Row { arm: str, sample: str, task: str, job: str, trial: str, outcome: str, why: str, seconds: u64, tokens: u64, last: i64, cost: f64 = 0.0, tools: u64 = 0, rate: f64 = 0.0, start: i64 = 0, end: i64 = 0 }
+pub struct Row { arm: str, sample: str, task: str, job: str, trial: str, outcome: str, why: str, seconds: u64, tokens: u64, last: i64, cost: f64 = 0.0, tools: u64 = 0, rate: f64 = 0.0, wait: u64 = 0, start: i64 = 0, end: i64 = 0 }
 
 /// A trial nothing wrote to for this long was interrupted. The longest command an agent may run
 /// without a word is shorter.
@@ -296,12 +296,12 @@ priv fn middle(xs: Vec<f64>) -> f64 {
 
 priv fn is_scored(r: Row) -> bool { r.outcome == "pass" || r.outcome == "fail" || r.outcome == "timeout" || r.outcome == "agent-error" }
 
-/// `what` is time, tokens, cost, tools or rate. Zero when the arm has no scored trial of the task.
+/// `what` is time, tokens, cost or tools. Zero when the arm has no scored trial of the task.
 pub fn typical(all: Vec<Row>, arm: str, task: str, what: str) -> f64 {
     let xs: Vec<f64> = []
     for r in all {
         if r.arm == arm && r.task == task && is_scored(r) {
-            xs.push(if what == "time" { r.seconds.to_f64() } else if what == "tokens" { r.tokens.to_f64() } else if what == "tools" { r.tools.to_f64() } else if what == "rate" { r.rate } else { r.cost })
+            xs.push(if what == "time" { r.seconds.to_f64() } else if what == "tokens" { r.tokens.to_f64() } else if what == "tools" { r.tools.to_f64() } else { r.cost })
         }
     }
     middle(xs)
@@ -337,7 +337,7 @@ pub fn percent(ratio: f64) -> str {
     if n == 0 { "0%" } else if d < 0.0 { "−$n%" } else { "+$n%" }
 }
 
-priv fn versus(all: Vec<Row>, arms: Vec<str>, tasks: Vec<str>) -> str {
+pub fn versus(all: Vec<Row>, arms: Vec<str>, tasks: Vec<str>) -> str {
     let base = if arms.contains("bare") { "bare" } else { arms[0].clone() }
     let out = "<h2>Against ${esc(base)}</h2>"
     let b = tally(all, base)
@@ -350,13 +350,10 @@ priv fn versus(all: Vec<Row>, arms: Vec<str>, tasks: Vec<str>) -> str {
         // Points, not percent: 50% to 60% is ten points.
         let shown = percent(points / 100.0).replace("%", "")
         out.push("<div><b>$shown</b> points passed<span>${a.pass}/${a.scored} against ${b.pass}/${b.scored}. ${if differs(a, b) { "More than luck." } else { "Too close to call." }}</span></div>")
-        for (what, name, less) in [("time", "agent time", "faster"), ("tokens", "tokens", "lighter"), ("cost", "cost", "cheaper"), ("tools", "tool calls", "fewer"), ("rate", "tokens a second", "faster")] {
+        for (what, name, less) in [("time", "agent time", "faster"), ("tokens", "tokens", "lighter"), ("cost", "cost", "cheaper"), ("tools", "tool calls", "fewer")] {
             let d = against(all, base, arm, tasks, what)
             if d.tasks == 0 { continue }
-            // Of these, only speed is better when it is higher.
-            let up = what == "rate"
-            let better = if up { d.tasks - d.lower } else { d.lower }
-            out.push("<div class=\"${if (d.ratio > 1.0) != up { "more" } else { "less" }}\"><b>${percent(d.ratio)}</b> $name<span>$less on $better of ${d.tasks} tasks</span></div>")
+            out.push("<div class=\"${if d.ratio > 1.0 { "more" } else { "less" }}\"><b>${percent(d.ratio)}</b> $name<span>$less on ${d.lower} of ${d.tasks} tasks</span></div>")
         }
         out.push("</div><div class=\"scroll\"><table class=\"d\"><tr><th>Task</th><th>Agent time</th><th>Tokens</th></tr>")
         for t in tasks {
@@ -382,9 +379,23 @@ priv fn measured(run: str) -> Vec<Row> needs { std.sys.Fs, std.sys.Clock } fails
     let all = rows(run)?
     for i in 0..all.len() {
         let db = "$run/${all[i].job}/${all[i].trial}/agent/opencode-v2/xdg-data/opencode/opencode.db"
-        if is_scored(all[i]) { try { let s = spent(db)?; all[i].tokens = s.tokens; all[i].cost = s.cost; all[i].tools = s.tools; all[i].rate = s.rate } catch { _ => () } }
+        if is_scored(all[i]) { try { let s = spent(db)?; all[i].tokens = s.tokens; all[i].cost = s.cost; all[i].tools = s.tools; all[i].rate = s.rate; all[i].wait = median(s.waits) } catch { _ => () } }
     }
     all
+}
+
+/// How fast the model answered each arm. Kept out of `versus`: it says whether the times can be
+/// compared, not which arm is better.
+pub fn provider(all: Vec<Row>, arms: Vec<str>) -> str {
+    let out = ""
+    for a in arms {
+        let waits: Vec<u64> = []
+        let rates: Vec<f64> = []
+        for r in all { if r.arm == a && is_scored(r) && r.rate > 0.0 { waits.push(r.wait); rates.push(r.rate) } }
+        if rates.len() > 0 { out.push("<tr><td>${esc(a)}</td><td>${brief(median(waits).to_i64())}</td><td>${tenths(middle(rates))}</td></tr>") }
+    }
+    if out == "" { return "" }
+    "<h2>Provider</h2><div class=\"scroll\"><table><tr><th>Arm</th><th>First visible token</th><th>Tokens a second</th></tr>$out</table></div><p class=\"dim\">Not a score. If the arms differ here, the provider may explain a gap in agent time. Medians over the scored trials. The speed counts the wait and the thinking, so many short answers lower it too.</p>"
 }
 
 priv fn run_page(root: str, run: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
@@ -430,15 +441,15 @@ priv fn run_page(root: str, run: str) -> str needs { std.sys.Fs, std.sys.Clock }
     }
     body.push("</table></div>")
     if arms.len() > 1 { body.push(versus(all, arms, tasks)) }
-    body.push("<h2>By arm</h2><div class=\"scroll\"><table><tr><th>Arm</th><th>Pass</th><th>Not scored</th><th>Unfinished</th><th>Median agent time</th><th>Median tokens</th><th>Median tool calls</th><th>Tokens a second</th></tr>")
+    body.push("<h2>By arm</h2><div class=\"scroll\"><table><tr><th>Arm</th><th>Pass</th><th>Not scored</th><th>Unfinished</th><th>Median agent time</th><th>Median tokens</th><th>Median tool calls</th></tr>")
     for a in arms {
         let t = tally(all, a)
         let tools: Vec<u64> = []
-        let rates: Vec<f64> = []
-        for r in all { if r.arm == a && is_scored(r) { tools.push(r.tools); if r.rate > 0.0 { rates.push(r.rate) } } }
-        body.push("<tr><td>${esc(a)}</td><td>${t.pass}/${t.scored}</td><td>${t.dropped}</td><td>${t.open}</td><td>${clock(median(t.secs).to_i64() * 1000)}</td><td>${thousands(median(t.tokens))}</td><td>${median(tools)}</td><td>${tenths(middle(rates))}</td></tr>")
+        for r in all { if r.arm == a && is_scored(r) { tools.push(r.tools) } }
+        body.push("<tr><td>${esc(a)}</td><td>${t.pass}/${t.scored}</td><td>${t.dropped}</td><td>${t.open}</td><td>${clock(median(t.secs).to_i64() * 1000)}</td><td>${thousands(median(t.tokens))}</td><td>${median(tools)}</td></tr>")
     }
     body.push("</table></div><p class=\"dim\">Provider and infra trials are not scored: they say nothing about the agent.</p>")
+    body.push(provider(all, arms))
     page(run, live, body)
 }
 
