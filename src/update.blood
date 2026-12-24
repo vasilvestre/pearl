@@ -1,0 +1,97 @@
+/// `pearl update`: puts the latest release in place of the running binary.
+namespace pearl
+
+priv const RELEASES: str = "https://github.com/vasilvestre/pearl/releases"
+
+/// The name of the archive for a machine, from `uname -sm`. Empty when no release has one.
+pub fn archive(uname: str) -> str {
+    let name = match uname.trim() {
+        "Linux x86_64" => "linux-x64",
+        "Linux aarch64" => "linux-arm64",
+        "Darwin arm64" => "macos-arm64",
+        _ => "",
+    }
+    if name == "" { "" } else { "pearl-$name.tar.gz" }
+}
+
+/// Whether version `a` comes after version `b`. Anything that is not X.Y.Z is refused.
+pub fn newer(a: str, b: str) -> bool fails { Bad } {
+    let x = numbers(a)?
+    let y = numbers(b)?
+    for i in 0..3 { if x[i] != y[i] { return x[i] > y[i] } }
+    false
+}
+
+priv fn numbers(version: str) -> Vec<u64> fails { Bad } {
+    let out: Vec<u64> = []
+    for part in version.split(".") {
+        out.push(std.num.parse_u64(part) catch { _ => fail Bad { why: "\"$version\" is not a version" } })
+    }
+    if out.len() != 3 { fail Bad { why: "\"$version\" is not a version" } }
+    out
+}
+
+/// The checksum of a file in the text of SHA256SUMS.txt. Empty when it is not listed.
+pub fn listed_sum(sums: str, name: str) -> str {
+    for line in sums.split("\n") { if line.ends_with("  $name") { return line.split(" ")[0].clone() } }
+    ""
+}
+
+/// The file this process runs from, links followed.
+priv fn own_path() -> str needs { std.sys.Process, std.sys.Fs } fails { Bad } {
+    let path = if std.os.target() is .Linux {
+        std.sys.Fs.read_link("/proc/self/exe") catch { std.sys.IoError { .. } => "" }
+    } else {
+        // macOS has no /proc: the first "txt" file of a process is its program.
+        let found = ""
+        for line in sh(["lsof", "-a", "-p", "${std.os.current_pid()}", "-d", "txt", "-Fn"], 20).out.split("\n") {
+            if found == "" && line.starts_with("n/") { found = line[1..line.len()].clone() }
+        }
+        found
+    }
+    if path == "" { fail Bad { why: "cannot find the file pearl runs from; download it from $RELEASES" } }
+    path
+}
+
+priv fn must(args: Vec<str>, secs: u64, what: str) -> str needs { std.sys.Process } fails { Bad } {
+    let r = sh(args, secs)
+    if r.code != 0 { fail Bad { why: "$what: ${r.out.trim()}" } }
+    r.out.trim().clone()
+}
+
+/// Returns what to tell the user.
+pub fn update(version: str) -> str needs { std.sys.Process, std.sys.Fs } fails { Bad, std.sys.IoError } {
+    let file = archive(sh(["uname", "-sm"], 10).out)
+    if file == "" { fail Bad { why: "no release has a binary for this machine; build it from https://github.com/vasilvestre/pearl" } }
+    // The page redirects to the tag. Unlike GitHub's API, it has no hourly limit.
+    let page = must(["curl", "-fsSL", "--proto", "=https", "-o", "/dev/null", "-w", "%{url_effective}", "$RELEASES/latest"], 60, "cannot reach GitHub")?
+    let latest = leaf(page).replace("v", "")
+    if !newer(latest, version)? { return "pearl $version is the latest" }
+
+    let own = own_path()?
+    let dir = std.path.parent(own) ?? "/"
+    // Beside the binary, so that the last step is a rename: pearl is the old one or the new one, never half of one.
+    let tmp = "$dir/.pearl-update-${std.os.current_pid()}"
+    std.sys.Fs.make_dir_all(tmp) catch { std.sys.IoError { .. } => fail Bad { why: "cannot write in $dir; run it as the user who owns that folder" } }
+    try { install(latest, file, tmp, own)? } catch {
+        Bad { why } => { clean(tmp); fail Bad { why } },
+        std.sys.IoError { kind, path } => { clean(tmp); fail std.sys.IoError { kind, path } },
+    }
+    clean(tmp)
+    "pearl $version is now $latest, in $own"
+}
+
+priv fn clean(tmp: str) needs { std.sys.Fs } { std.sys.Fs.remove_tree(tmp) catch { std.sys.IoError { .. } => () } }
+
+priv fn install(latest: str, file: str, tmp: str, own: str) needs { std.sys.Process, std.sys.Fs } fails { Bad, std.sys.IoError } {
+    let from_ = "$RELEASES/download/v$latest"
+    let sums = must(["curl", "-fsSL", "--proto", "=https", "$from_/SHA256SUMS.txt"], 60, "cannot download the checksums of $latest")?
+    let want = listed_sum(sums, file)
+    if want == "" { fail Bad { why: "$latest has no $file yet; try later, or see $RELEASES" } }
+    let _ = must(["curl", "-fsSL", "--proto", "=https", "-o", "$tmp/$file", "$from_/$file"], 600, "cannot download $file")?
+    if std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read("$tmp/$file")?)) != want { fail Bad { why: "$file does not match its checksum; nothing changed" } }
+    let _ = must(["tar", "-xzf", "$tmp/$file", "-C", "$tmp", "pearl"], 60, "cannot unpack $file")?
+    let says = must(["$tmp/pearl", "--version"], 20, "the new pearl does not start; nothing changed")?
+    if says != "pearl $latest" { fail Bad { why: "the new pearl says \"$says\", not $latest; nothing changed" } }
+    std.sys.Fs.rename("$tmp/pearl", own)?
+}

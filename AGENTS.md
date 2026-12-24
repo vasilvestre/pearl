@@ -16,6 +16,7 @@ Read this before you change it. Contribution rules are in [CONTRIBUTING.md](CONT
 | `src/session.blood` | The transcript, from OpenCode's database or its event stream; hides secrets |
 | `src/view.blood` | The pages of `pearl view` |
 | `src/debug.blood` | The text of `pearl debug`, from what `view` reads |
+| `src/update.blood` | `pearl update`: latest release, checksum, then a rename over the binary |
 | `src/*_tests.blood` | Tests, beside what they test |
 | `bench/` | Timing against Harbor: `overhead.py`, and its rows in `overhead.jsonl` |
 | `video/` | The film, a Blood package of its own |

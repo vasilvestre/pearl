@@ -40,6 +40,7 @@ blood build pearl.main -o ./pearl
 ```
 
 Put `./pearl` on your `PATH` if you want to call it from anywhere.
+Later, `pearl update` replaces it with the latest release. Version 0.1.0 does not have that command: download the next one by hand.
 
 Your coding agent can learn pearl too:
 
@@ -135,6 +136,7 @@ pearl run bench.json --tasks short --arms bare,harness --name first
 | `pearl status RUN_DIR` | One line per arm, finished or not |
 | `pearl debug DIR` | A run or one trial as short text, made for an agent |
 | `pearl view [DIR] [--port N]` | The runs under `DIR` as pages. Defaults: `jobs`, port 8791 |
+| `pearl update` | Replace this binary with the latest release, once its checksum matches |
 
 `check` and `run` take these options:
 

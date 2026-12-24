@@ -1,0 +1,20 @@
+namespace pearl
+
+priv fn after(a: str, b: str) -> str { try { if newer(a, b)? { "yes" } else { "no" } } catch { Bad { .. } => "refused" } }
+
+test "a version is compared by number, not by letter" {
+    assert after("0.10.0", "0.9.9") == "yes" && after("1.0.0", "0.9.9") == "yes"
+    assert after("0.1.0", "0.1.0") == "no" && after("0.1.0", "0.2.0") == "no"
+    assert after("latest", "0.1.0") == "refused" && after("0.1", "0.1.0") == "refused" && after("", "0.1.0") == "refused"
+}
+
+test "a machine gets its own archive, or none" {
+    assert archive("Linux x86_64\n") == "pearl-linux-x64.tar.gz" && archive("Linux aarch64") == "pearl-linux-arm64.tar.gz"
+    assert archive("Darwin arm64") == "pearl-macos-arm64.tar.gz" && archive("Darwin x86_64") == ""
+}
+
+test "a checksum is found by the exact name" {
+    let sums = "aa  pearl-linux-arm64.tar.gz\nbb  pearl-linux-x64.tar.gz"
+    assert listed_sum(sums, "pearl-linux-x64.tar.gz") == "bb"
+    assert listed_sum(sums, "linux-x64.tar.gz") == "" && listed_sum(sums, "pearl-macos-arm64.tar.gz") == ""
+}

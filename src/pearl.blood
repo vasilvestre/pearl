@@ -10,6 +10,8 @@ pearl check FILE.json...  ask each arm's model one question, run nothing
 pearl status RUN_DIR      read the results of a run, finished or not
 pearl debug DIR [--steps | --step S.N | --config]   a run or a trial as text, for an agent
 pearl view [DIR] [--port N]   the runs under DIR (jobs) as pages on 127.0.0.1:8791
+pearl update              replace this binary with the latest release
+pearl --version
 """
 
 /// Provider failures in a row, over all slots, after which the run stops starting trials.
@@ -317,6 +319,7 @@ pub fn main() -> u8 {
             else if verb == "status" && rest.len() == 1 { status(rest[0])?; 0 }
             else if verb == "view" { view(rest)? }
             else if verb == "debug" { debug(rest)?; 0 }
+            else if verb == "update" && rest.len() == 0 { say(update(VERSION)?); 0 }
             else if verb == "--version" { say("pearl $VERSION"); 0 }
             else { std.sys.Stdio.eprintln(USAGE); 2 }
         } catch {
