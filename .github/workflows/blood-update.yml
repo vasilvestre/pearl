@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Blood version to update to (default: latest)
+        description: 'Blood version to update to (default: latest)'
         required: false
       dry_run:
         description: Update and run checks without pushing or opening a pull request
