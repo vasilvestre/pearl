@@ -43,34 +43,10 @@ tar -xzf "$tmp/blood-$target-linux-x86_64.tar.gz" -C "$tmp/blood"
 blood="$tmp/blood/blood"
 [ -x "$blood" ] || { echo "Blood binary not found in the release archive" >&2; exit 1; }
 
-tag_ref="refs/tags/v$target"
-action_sha=$(git ls-remote https://github.com/anomalyco/blood.git "$tag_ref" "$tag_ref^{}" | awk '/\^\{\}$/ {print $1; exit}')
-if [ -z "$action_sha" ]; then
-    action_sha=$(git ls-remote https://github.com/anomalyco/blood.git "$tag_ref" | awk '{print $1; exit}')
-fi
-[ -n "$action_sha" ] || { echo "No commit found for tag v$target" >&2; exit 1; }
-
-old_action_sha=$(git grep -hoE 'setup-blood@[0-9a-f]{40}' -- .github/workflows | head -n 1 | cut -d@ -f2 || true)
-arm_old=$(grep -oE '[0-9a-f]{64}  blood\.tar\.gz' .github/workflows/release.yml | awk '{print $1}' | head -n 1 || true)
-arm_new=$(awk -v asset="blood-$target-linux-arm64.tar.gz" '$2 == asset {print $1}' "$tmp/SHA256SUMS.txt")
-[ -n "$arm_new" ] || { echo "No arm64 checksum for v$target" >&2; exit 1; }
-
 while IFS= read -r file; do
-    case "$file" in package.lock|video/package.lock) continue ;; esac
+    case "$file" in package.lock|video/package.lock|.github/workflows/*) continue ;; esac
     sed -i "s/$current/$target/g" "$file"
 done < <(git grep -l -e "$current" -- . || true)
-
-if [ -n "$old_action_sha" ]; then
-    while IFS= read -r file; do
-        sed -i "s/$old_action_sha/$action_sha/g" "$file"
-    done < <(git grep -l -e "$old_action_sha" -- .github/workflows || true)
-fi
-
-if [ -n "$arm_old" ]; then
-    while IFS= read -r file; do
-        sed -i "s/$arm_old/$arm_new/g" "$file"
-    done < <(git grep -l -e "$arm_old" -- .github/workflows || true)
-fi
 
 for manifest in package.blood video/package.blood; do
     if grep -q 'toolchain:' "$manifest"; then
