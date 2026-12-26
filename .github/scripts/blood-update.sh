@@ -81,7 +81,7 @@ git commit -m "chore(deps): update blood to v$target"
 git push --force origin "HEAD:refs/heads/$branch"
 
 if [ "$checks" = passed ]; then
-    check_note="passed: `blood check`, `blood test`, `blood build pearl.main`, video `blood check` and `blood test`"
+    check_note="passed: blood check, blood test, blood build pearl.main, video blood check and blood test"
 else
     check_note="failed; see the workflow log"
 fi
