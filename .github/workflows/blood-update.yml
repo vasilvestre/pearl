@@ -1,0 +1,42 @@
+name: blood-update
+
+# Renovate-style update: bumps Blood, refreshes the lockfiles, runs the checks, opens a PR.
+on:
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Blood version to update to (default: latest)'
+        required: false
+      dry_run:
+        description: Update and run checks without pushing or opening a pull request
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: blood-update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      # A PAT in BLOOD_UPDATE_TOKEN makes GitHub run pull_request checks on the PR.
+      # With the default token, the script runs the checks before opening the PR.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.BLOOD_UPDATE_TOKEN || github.token }}
+      - name: Update Blood
+        env:
+          GH_TOKEN: ${{ secrets.BLOOD_UPDATE_TOKEN || github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          TARGET_VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run == true && '1' || '0' }}
+        run: bash .github/scripts/blood-update.sh

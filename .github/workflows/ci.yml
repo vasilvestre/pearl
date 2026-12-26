@@ -14,10 +14,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      # Blood's own setup action, at the commit of its v0.0.20 tag. It checks the download's SHA-256.
+      # Blood's own setup action reads the toolchain pin from package.blood and checks the download's SHA-256.
       - uses: anomalyco/blood/.github/actions/setup-blood@aca318dd3399d2e5fd63f1c4ac201eb34419c615
-        with:
-          version: 0.0.20
       - run: blood pkg fetch
       - run: blood check
       - run: blood test
