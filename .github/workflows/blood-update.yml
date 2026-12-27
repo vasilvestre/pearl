@@ -3,7 +3,7 @@ name: blood-update
 # Renovate-style update: bumps Blood, refreshes the lockfiles, runs the checks, opens a PR.
 on:
   schedule:
-    - cron: '17 5 * * 1'
+    - cron: '17 5 * * *'
   workflow_dispatch:
     inputs:
       version:
