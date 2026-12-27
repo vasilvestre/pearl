@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Draws the video: film.blood makes the frames, ffmpeg only encodes them.
-# Needs blood 0.0.23 and ffmpeg. Usage: render.sh OUT.mp4
+# Needs blood 0.0.25 and ffmpeg. Usage: render.sh OUT.mp4
 set -euo pipefail
 out=$(realpath "$1")
 cd "$(dirname "$0")"
