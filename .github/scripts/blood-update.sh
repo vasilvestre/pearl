@@ -94,10 +94,11 @@ Workflow checks: $check_note.
 EOF
 )
 number=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$branch" --json number --jq '.[0].number // empty')
+assignee="${GITHUB_REPOSITORY_OWNER:-${GITHUB_REPOSITORY%%/*}}"
 if [ -n "$number" ]; then
-    gh pr edit "$number" --repo "$GITHUB_REPOSITORY" --title "chore(deps): update blood to v$target" --body "$body"
+    gh pr edit "$number" --repo "$GITHUB_REPOSITORY" --title "chore(deps): update blood to v$target" --body "$body" --add-assignee "$assignee"
 else
-    gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" --title "chore(deps): update blood to v$target" --body "$body"
+    gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" --title "chore(deps): update blood to v$target" --body "$body" --assignee "$assignee"
 fi
 
 [ "$checks" = passed ] || exit 1
