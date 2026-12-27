@@ -31,7 +31,7 @@ The macOS one can reach the page later than the others. If it is not there yet, 
 curl -fsSL https://github.com/vasilvestre/pearl/releases/latest/download/pearl-linux-x64.tar.gz | tar -xz pearl
 ```
 
-Or build it, with [Blood 0.0.23](https://github.com/anomalyco/blood#get-started) and clang 16 or later:
+Or build it, with [Blood 0.0.25](https://github.com/anomalyco/blood#get-started) and clang 16 or later:
 
 ```bash
 git clone https://github.com/vasilvestre/pearl && cd pearl
