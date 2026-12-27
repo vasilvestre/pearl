@@ -72,7 +72,7 @@ if [ "${DRY_RUN:-0}" = 1 ]; then
     exit 0
 fi
 
-branch="renovate/anomalyco-blood-v$target"
+branch="renovate/anomalyco-blood"
 git config user.name "github-actions[bot]"
 git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 git checkout -B "$branch"
