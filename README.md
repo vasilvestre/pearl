@@ -1,5 +1,7 @@
 # pearl
 
+[![BloodPkg](https://bloodpkg.org/badge/vasilvestre/pearl.svg)](https://bloodpkg.org/pkg/vasilvestre/pearl/)
+
 Runs [Harbor](https://pypi.org/project/harbor/) tasks with [OpenCode](https://opencode.ai).
 Written in [Blood](https://github.com/anomalyco/blood). Pearl, Harbor.
 
