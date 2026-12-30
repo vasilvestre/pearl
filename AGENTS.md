@@ -1,6 +1,6 @@
 # Notes for agents
 
-pearl runs Harbor tasks with OpenCode, in Blood 0.0.25.
+pearl runs Harbor tasks with OpenCode, in Blood 0.0.26.
 Read this before you change it. Contribution rules are in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Layout
@@ -75,7 +75,7 @@ OpenCode's database holds every session, but only root can read it while the age
 Until then `view` reads `agent/opencode-v2.txt`, the event stream of the main session.
 A child session names its parent in `parent_id`, or in `parentSessionID` of its metadata when AWF started it.
 
-## Blood 0.0.25
+## Blood 0.0.26
 
 What cost time here:
 
